@@ -75,6 +75,15 @@ class Handler(BaseHTTPRequestHandler):
             if not valid_prefix(prefix):
                 return self._json({"error": "subnet like 192.168.1"}, 400)
             return self._json({"found": scan_subnet(prefix)})
+        if url.path == "/api/looks":
+            # Reference pictures for "Copy a picture's style" in the browser build.
+            web = self.server.web_dir
+            names = []
+            if web and (web / "looks").is_dir():
+                for p in sorted((web / "looks").iterdir()):
+                    if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
+                        names.append(p.name)
+            return self._json(names)
         if url.path == "/api/snapshot":
             q = urllib.parse.parse_qs(url.query)
             ip = (q.get("ip", [""])[0] or "").strip()
@@ -158,6 +167,12 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/css"
         elif f.suffix == ".png":
             ctype = "image/png"
+        elif f.suffix in (".jpg", ".jpeg"):
+            ctype = "image/jpeg"
+        elif f.suffix == ".webp":
+            ctype = "image/webp"
+        elif f.suffix == ".gif":
+            ctype = "image/gif"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))

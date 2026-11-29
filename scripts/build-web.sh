@@ -24,6 +24,12 @@ if ! command -v wasm-bindgen >/dev/null; then
   cargo install wasm-bindgen-cli --version "$VER" --locked
 fi
 bash "$RUNE_WEB_BUILD" fomako-church-controller --out "$OUT"
+# "Copy a picture's style" reads reference photos from <web>/looks over
+# /api/looks, so ship the folder with the web build.
+if [ -d looks ]; then
+  mkdir -p "$OUT/looks"
+  cp -f looks/* "$OUT/looks/" 2>/dev/null || true
+fi
 echo "---"
 echo "web UI in $OUT — serve + relay together:"
 echo "  python3 scripts/visca-relay.py --port 8080 --serve-web $OUT"

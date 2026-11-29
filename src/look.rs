@@ -151,6 +151,86 @@ pub fn list_pictures(_dir: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// Folders searched for reference pictures, in order: `$FOMAKO_LOOKS_DIR`,
+/// the working directory's `looks/`, then a `looks/` beside the executable.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn look_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(extra) = std::env::var_os("FOMAKO_LOOKS_DIR") {
+        dirs.push(std::path::PathBuf::from(extra));
+    }
+    dirs.push(std::path::PathBuf::from("looks"));
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("looks")))
+    {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Every reference picture the app can see, deduplicated by full path.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn all_pictures() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for dir in look_dirs() {
+        let dir = dir.to_str().unwrap_or("looks");
+        for path in list_pictures(dir) {
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The browser has no local files: pictures come from the relay's `looks/`
+/// folder over HTTP (see `actions::refresh_look_files`).
+#[cfg(target_arch = "wasm32")]
+pub fn all_pictures() -> Vec<String> {
+    Vec::new()
+}
+
+/// Browser-only: what a background fetch of a picture (or the looks list)
+/// produced. Desktop reads files directly and never uses this.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+pub enum LookFetch {
+    Listed(Vec<String>),
+    Loaded { label: String, bytes: Vec<u8> },
+    Failed(String),
+}
+
+/// The camera values that should reproduce `target` in one shot, with no live
+/// frame to compare against. Used as the first step of a match, when the preview
+/// is off, and by the Android app (which has no frame grabber).
+///
+/// Each stat is scaled so the camera's neutral value lands on a typical picture:
+/// luma 0.50 → Brightness 7, contrast 0.20 → Contrast 7, saturation 0.40 →
+/// Saturation 4 (100%), detail 0.03 → Sharpness 8.
+pub fn estimate(target: &Stats) -> Settings {
+    let scale = |v: f32, neutral_in: f32, neutral_out: f32, max: u8| -> u8 {
+        let scaled = v / neutral_in.max(1e-3) * neutral_out as f32;
+        scaled.round().clamp(0.0, max as f32) as u8
+    };
+    Settings {
+        brightness: scale(target.luma, 0.50, 7.0, 14),
+        contrast: scale(target.contrast, 0.20, 7.0, 14),
+        saturation: scale(target.saturation, 0.40, 4.0, 14),
+        aperture: scale(target.detail, 0.03, 8.0, 15),
+    }
+}
+
+/// Colour gains for `target`'s warmth, around the camera's neutral 32/32.
+/// Warmth is red-vs-blue balance, so a warm picture raises R and lowers B.
+pub fn estimate_gains(target: &Stats) -> (u8, u8) {
+    let d = (target.warmth * 120.0).round().clamp(-60.0, 60.0) as i32;
+    (u8::try_from((32 + d).clamp(0, 255)).unwrap_or(32), u8::try_from((32 - d).clamp(0, 255)).unwrap_or(32))
+}
+
 /// One closed-loop step: move the camera a little toward the reference look.
 /// Returns the new values and whether anything changed.
 pub fn nudge(target: &Stats, live: &Stats, cur: Settings) -> (Settings, bool) {
@@ -268,6 +348,40 @@ mod tests {
         assert!(stats.luma > 0.2, "{}", stats.luma);
         assert!(stats.warmth > 0.0);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn estimate_lands_on_neutral_values_for_a_typical_picture() {
+        let typical = Stats { luma: 0.50, contrast: 0.20, saturation: 0.40, detail: 0.03, warmth: 0.0 };
+        assert_eq!(
+            estimate(&typical),
+            Settings { brightness: 7, contrast: 7, saturation: 4, aperture: 8 }
+        );
+        assert_eq!(estimate_gains(&typical), (32, 32));
+    }
+
+    #[test]
+    fn estimate_follows_a_dark_flat_picture() {
+        let dark = Stats { luma: 0.12, contrast: 0.04, saturation: 0.05, detail: 0.004, warmth: -0.2 };
+        let got = estimate(&dark);
+        assert!(got.brightness < 3, "{:?}", got);
+        assert!(got.contrast < 3, "{:?}", got);
+        assert!(got.saturation < 2, "{:?}", got);
+        assert!(got.aperture < 3, "{:?}", got);
+        let (r, b) = estimate_gains(&dark);
+        assert!(r < 32 && b > 32, "cool picture should lower R and raise B ({r},{b})");
+    }
+
+    #[test]
+    fn estimate_follows_a_bright_busy_picture() {
+        let bright = Stats { luma: 0.88, contrast: 0.42, saturation: 0.85, detail: 0.09, warmth: 0.25 };
+        let got = estimate(&bright);
+        assert!(got.brightness > 11, "{:?}", got);
+        assert!(got.contrast > 11, "{:?}", got);
+        assert!(got.saturation > 7, "{:?}", got);
+        assert!(got.aperture > 12, "{:?}", got);
+        let (r, b) = estimate_gains(&bright);
+        assert!(r > 32 && b < 32, "warm picture should raise R and lower B ({r},{b})");
     }
 
     #[test]

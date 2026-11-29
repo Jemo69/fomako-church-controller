@@ -1,5 +1,10 @@
 package com.fomako.controller
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -19,10 +25,17 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -61,6 +74,8 @@ fun PictureScreen(state: ControllerState) {
     )
 
     LivePreviewCard(state)
+
+    CopyStyleCard(state)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -184,5 +199,123 @@ private fun PictureSlider(label: String, value: Int, onChange: (Int) -> Unit) {
                 stateDescription = "%+d".format(value)
             }
         )
+    }
+}
+
+/** Longest side of the analysed copy, so a phone photo stays cheap. */
+private fun downscaleLook(bitmap: Bitmap): Bitmap {
+    val longest = maxOf(bitmap.width, bitmap.height)
+    if (longest <= LOOK_MAX_SIDE || longest == 0) return bitmap
+    val ratio = LOOK_MAX_SIDE.toFloat() / longest
+    val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+    val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+    return Bitmap.createScaledBitmap(bitmap, w, h, true)
+}
+
+@Composable
+private fun CopyStyleCard(state: ControllerState) {
+    val context = LocalContext.current
+    var thumb by remember { mutableStateOf<Bitmap?>(null) }
+    var stats by remember { mutableStateOf<LookStats?>(null) }
+    var label by remember { mutableStateOf("") }
+    var colour by remember { mutableStateOf(false) }
+    var status by remember {
+        mutableStateOf("Pick a photo: the app reads its brightness, contrast, colour and sharpness and copies them onto the camera.")
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val loaded = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+        if (loaded == null) {
+            status = "Could not read that picture. Try another one."
+            return@rememberLauncherForActivityResult
+        }
+        val small = downscaleLook(loaded)
+        val pixels = IntArray(small.width * small.height)
+        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+        val measured = analyzeLook(pixels, small.width, small.height)
+        thumb = small
+        stats = measured
+        label = uri.lastPathSegment?.substringAfterLast('/') ?: "picture"
+        status = "Reference — ${describeLook(measured)}"
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SectionHeading("Copy a picture's style (AI look)")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val picture = thumb
+                if (picture != null) {
+                    Image(
+                        bitmap = picture.asImageBitmap(),
+                        contentDescription = "Reference picture",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(72.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .semantics { contentDescription = "Reference picture $label" }
+                    )
+                }
+                Text(
+                    text = status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { picker.launch("image/*") },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) { Text(if (stats == null) "Choose picture" else "Another picture") }
+                Button(
+                    onClick = {
+                        val measured = stats ?: return@Button
+                        val values = estimateLook(measured)
+                        val gains = if (colour) estimateLookGains(measured) else null
+                        state.applyLook(values, gains)
+                    },
+                    enabled = stats != null,
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) { Text("Copy style") }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { colour = !colour },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(if (colour) "Colour: ON" else "Colour: OFF")
+                }
+                OutlinedButton(
+                    onClick = {
+                        thumb = null
+                        stats = null
+                        label = ""
+                        status = "Cleared — the camera keeps its current picture settings."
+                    },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
+                ) { Text("Clear") }
+            }
+            Text(
+                text = "Sets Brightness, Contrast, Saturation and Sharpness on the camera" +
+                    (if (colour) ", plus WB Manual with R/B gain" else "") +
+                    ". Nothing pans, tilts or zooms. Colour matching leaves WB on Manual — set it back on the Image page when you are done.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

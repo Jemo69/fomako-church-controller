@@ -562,10 +562,38 @@ mod wasm_net {
         let body = fetch_text(&url, None).await?;
         super::parse_scan_json(&body)
     }
+
+    /// Fetch a same-origin relay path and return its body as text.
+    pub async fn get_text(path: &str) -> Result<String, String> {
+        fetch_text(path, None).await
+    }
+
+    /// Fetch a same-origin relay path and return the raw bytes (JPEG/PNG).
+    pub async fn get_bytes(path: &str) -> Result<Vec<u8>, String> {
+        let window = web_sys::window().ok_or_else(|| "no window".to_string())?;
+        let req = Request::new_with_str(path).map_err(|_| "bad request".to_string())?;
+        let resp: Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&req))
+            .await
+            .map_err(|_| "fetch failed (is the relay serving this page?)".to_string())?
+            .into();
+        let status = resp.status();
+        if !(200..300).contains(&status) {
+            return Err(format!("relay HTTP {status}"));
+        }
+        let buf = wasm_bindgen_futures::JsFuture::from(
+            resp.array_buffer().map_err(|_| "no body".to_string())?,
+        )
+        .await
+        .map_err(|_| "read failed".to_string())?;
+        Ok(js_sys::Uint8Array::new(&buf).to_vec())
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use wasm_net::{get_scan as relay_get_scan_async, post_visca as relay_post_visca_async};
+pub use wasm_net::{
+    get_bytes as relay_get_bytes_async, get_scan as relay_get_scan_async,
+    get_text as relay_get_text_async, post_visca as relay_post_visca_async,
+};
 
 #[cfg(test)]
 mod tests {

@@ -322,6 +322,7 @@ fn control_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     let bh = if touch { 44.0 } else { 32.0 };
     col().key("control").w_full().px(16.0).py(14.0).gap(14.0)
         .child(camera_switcher(s, t, touch))
+        .child(look_shortcut(s, t, dark, bh))
         .child(preview_pane(s, t, touch))
         .child(tracking_card(s, t, dark, touch))
         .child(follow_card(s, t, dark, bh))
@@ -762,10 +763,10 @@ fn picture_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     let bh = if touch { 44.0 } else { 34.0 };
     let (b, c, sat, sharp) = actions::picture_edit_targets(s.pic_bright, s.pic_contrast, s.pic_sat, s.pic_sharp);
     col().key("picture").w_full().px(16.0).py(14.0).gap(12.0)
-        .child(text("Picture Edit — preview, then Apply to Camera".to_owned()).w_full().wrap().font(type_::TITLE).color(t.text))
-        .child(text("Tune the look like a photo editor. The preview below simulates the change live. Apply sends Brightness/Contrast/Saturation/Sharpness (VISCA A1/A2/49/42) to the selected camera.".to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
-        .child(preview_pane(s, t, touch))
+        .child(text("Picture Edit — copy a picture's style, then fine-tune by hand".to_owned()).w_full().wrap().font(type_::TITLE).color(t.text))
+        .child(text("Start with Copy a picture's style: pick a photo and the app copies its brightness, contrast, colour and sharpness onto the selected camera. Fine-tune with the sliders below if you want, then Apply to Camera (VISCA A1/A2/49/42).".to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
         .child(look_card(s, t, dark, touch))
+        .child(preview_pane(s, t, touch))
         .child(col().w_full().gap(16.0)
             .child(col().w_full().gap(8.0)
                 .child(section_title(t, "Adjust"))
@@ -791,6 +792,23 @@ fn picture_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
         )
 }
 
+/// One line on the Control page so the style-copy feature is findable from the
+/// page people actually use, and says what it is doing right now.
+fn look_shortcut(s: &App, t: rune::tok::Theme, dark: bool, bh: f32) -> El {
+    let line = match s.look_target {
+        Some(_) => format!("Picture style: {} — {}", s.look_label, s.look_status),
+        None => "Picture style: load a photo and the app copies its brightness, contrast, colour and sharpness onto the live picture. Never moves the camera.".to_string(),
+    };
+    row().key("look-shortcut").w_full().gap(8.0).center_y().flex_wrap()
+        .child(accent_btn_labeled(
+            "Copy a picture's style",
+            "Open Picture Edit to copy a picture's style onto the camera",
+            "look-open", dark, 178.0, bh,
+            |s: &mut App| { s.page = Page::Picture; },
+        ))
+        .child(text(line).grow(1.0).min_w(180.0).wrap().font(type_::LABEL).color(t.text_secondary))
+}
+
 /// "Match a picture": a reference image drives image settings only
 /// (brightness/contrast/saturation/sharpness, optional R/B gain). No PTZ.
 fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
@@ -809,17 +827,17 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     }
     let target_line = match s.look_target {
         Some(st) => format!("Reference — {}", look::describe(&st)),
-        None => "Choose a picture: the app measures its look and tunes the camera to match.".to_string(),
+        None => "Choose a picture: the app reads its style and copies it onto the live picture.".to_string(),
     };
     let live_line = match s.look_live {
         Some(st) => format!("Live — {}", look::describe(&st)),
         None => "Live look: waiting for the camera preview".to_string(),
     };
-    // Picture chooser: any path, plus one-tap buttons for everything in ./looks.
+    // Picture chooser: one-tap buttons for everything in the looks folders.
     let mut files = row().w_full().gap(6.0).center_y().flex_wrap()
         .child(text("Pictures:".to_owned()).font(type_::LABEL).color(t.text_secondary));
     if s.look_files.is_empty() {
-        files = files.child(text("none — drop images into ./looks, then Refresh".to_owned())
+        files = files.child(text("none yet — drop images into the looks folder, then Refresh".to_owned())
             .font(type_::LABEL).color(t.text_secondary));
     }
     for (i, path) in s.look_files.iter().take(8).enumerate() {
@@ -836,7 +854,6 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             move |s: &mut App| actions::load_look_file(s, &p),
         ));
     }
-    #[cfg(not(target_arch = "wasm32"))]
     let files = files.child(btn_labeled(
         "Refresh",
         "Rescan the looks folder",
@@ -851,10 +868,10 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             actions::toggle_look_auto,
         )
     } else {
-        accent_btn_labeled(
+        btn_labeled(
             "Auto match: OFF",
             "Continuously tune the camera toward the reference look",
-            "look-auto", dark, 150.0, bh,
+            "look-auto", t, 150.0, bh,
             actions::toggle_look_auto,
         )
     };
@@ -863,19 +880,19 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             "Colour: ON",
             "Stop matching colour with R/B gain",
             "look-colour", t, 116.0, bh,
-            |s: &mut App| { s.look_color = false; s.set_status("Match picture: colour matching off".into()); },
+            |s: &mut App| { s.look_color = false; s.set_status("Copy style: colour matching off".into()); },
         )
     } else {
         btn_labeled(
             "Colour: OFF",
             "Match colour too (switches WB to Manual and trims R/B gain)",
             "look-colour", t, 116.0, bh,
-            |s: &mut App| { s.look_color = true; s.set_status("Match picture: colour matching on — WB will go Manual".into()); },
+            |s: &mut App| { s.look_color = true; s.set_status("Copy style: colour matching on — WB will go Manual".into()); },
         )
     };
     let mut card = col().key("look").w_full().gap(10.0).padding(12.0).radius(8.0)
         .fill(t.card).border(1.0, t.card_border)
-        .child(section_title(t, "Match a picture — image settings only (no pan/tilt)"))
+        .child(section_title(t, "Copy a picture's style — image settings only (no pan/tilt)"))
         .child(row().w_full().gap(12.0).center_y().flex_wrap()
             .child(thumb_el)
             .child(col().gap(4.0).grow(1.0).min_w(220.0)
@@ -886,10 +903,10 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
         .child(files)
         .child(row().w_full().gap(8.0).center_y().flex_wrap()
             .child(accent_btn_labeled(
-                "Match now",
-                "Measure the live frame and adjust the camera once",
-                "look-match", dark, 110.0, bh,
-                |s: &mut App| { actions::match_look(s); },
+                "Copy style",
+                "Copy the reference picture's brightness, contrast, colour and sharpness onto the camera",
+                "look-match", dark, 120.0, bh,
+                actions::start_look_match,
             ))
             .child(auto)
             .child(colour)
@@ -904,20 +921,29 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             .child(btn_labeled("Load", "Load the picture at that path", "look-load", t, 72.0, bh, |s: &mut App| {
                 let path = s.look_path.text.trim().to_string();
                 if path.is_empty() {
-                    s.set_status("Match picture: type a path or use a picture button above".into());
+                    s.set_status("Copy style: type a path or use a picture button above".into());
                     return;
                 }
-                let label = std::path::Path::new(&path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| path.clone());
-                match std::fs::read(&path) {
-                    Ok(bytes) => actions::set_look_reference(s, label, bytes),
-                    Err(e) => s.set_status(format!("Match picture: {path}: {e}")),
+                actions::load_look_file(s, &path);
+            })));
+    } else {
+        // Phones: pictures come from the relay that serves this page.
+        card = card.child(row().w_full().gap(8.0).center_y().flex_wrap()
+            .child(text("or picture:".to_owned()).font(type_::LABEL).color(t.text_secondary))
+            .child(text_input(&s.look_path, field_style()).single_line().key("look-path")
+                .grow(1.0).min_w(160.0).max_w(360.0)
+                .placeholder("looks/match.jpg".to_owned(), t.text_secondary)
+                .on_edit(|s: &mut App| &mut s.look_path))
+            .child(btn_labeled("Load", "Load that picture from the relay", "look-load", t, 72.0, bh, |s: &mut App| {
+                let path = s.look_path.text.trim().to_string();
+                if path.is_empty() {
+                    s.set_status("Copy style: name a picture in the relay's looks folder".into());
+                    return;
                 }
+                actions::load_look_file(s, &path);
             })));
     }
-    card.child(hint_card(t, "This only changes picture settings (VISCA A1/A2/49/42 and optionally WB 43/44) — the camera keeps its position. Auto match re-checks about every 2.5 s while the preview runs. Colour matching switches WB to Manual; set WB back to Auto on the Image page when you're done."))
+    card.child(hint_card(t, "Copy style reads the photo and sets the camera's brightness, contrast, saturation and sharpness to match — plus white balance gains with Colour ON. It refines over eight measured steps in about six seconds; with the preview off it applies the photo's own values once. Nothing here pans, tilts or zooms."))
 }
 
 fn pic_slider(t: rune::tok::Theme, touch: bool, key: &'static str, label: &str, v: i32) -> El {
