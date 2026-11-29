@@ -55,6 +55,14 @@ data class ScanHit(
     val onvif: Boolean,
 )
 
+/** One saved picture, same JSON shape as the desktop app's `fomako-presets.json`. */
+data class SavedPreset(
+    val name: String,
+    val cameraName: String,
+    val cameraIp: String,
+    val settings: JSONObject,
+)
+
 internal data class PictureEditValues(val brightness: Int, val contrast: Int, val saturation: Int, val sharpness: Int)
 
 internal fun pictureEditValues(bright: Int, contrast: Int, sat: Int, sharp: Int) = PictureEditValues(
@@ -74,6 +82,7 @@ private data class ViscaCommand(
 class ControllerState(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val configFile = File(context.filesDir, "fomako-cameras.json")
+    private val presetsFile = File(context.filesDir, "fomako-presets.json")
     private val viscaQueue = Channel<ViscaCommand>(Channel.UNLIMITED)
 
     val cameras = mutableStateListOf<CameraConfig>()
@@ -115,6 +124,14 @@ class ControllerState(private val context: Context) {
     var flip by mutableIntStateOf(0)
     var bw by mutableStateOf(false)
 
+    // Reading the camera's own picture (§5.3 inquiries) and saved presets.
+    var imageReadStatus by mutableStateOf("Settings on screen are the app defaults — not read yet.")
+    var imageReadBusy by mutableStateOf(false)
+    val presets = mutableStateListOf<SavedPreset>()
+    var presetName by mutableStateOf("")
+    var presetAllCameras by mutableStateOf(false)
+    var presetStatus by mutableStateOf("Save the current picture as a named preset, then apply it in one click.")
+
     // Picture Edit (-100..+100)
     var picBright by mutableIntStateOf(0)
     var picContrast by mutableIntStateOf(0)
@@ -132,6 +149,7 @@ class ControllerState(private val context: Context) {
 
     init {
         loadCameras()
+        loadPresets()
         scanPrefix = try {
             RustBridge.nativeDetectPrefix()
         } catch (_: Throwable) {
@@ -443,5 +461,274 @@ class ControllerState(private val context: Context) {
             }
             list
         }.getOrDefault(emptyList())
+    }
+
+    // ------------------------------------------------------------ image read + presets
+
+    /** Read the camera's real picture into the page (§5.3). No UI-thread sockets. */
+    fun readImageSettings() {
+        if (imageReadBusy) return
+        val cam = current()
+        imageReadBusy = true
+        imageReadStatus = "Reading settings from ${cam.name}…"
+        scope.launch(Dispatchers.IO) {
+            val raw = runCatching {
+                RustBridge.nativeReadSettings(
+                    cam.ip,
+                    cam.protocol.defaultPort,
+                    cam.protocol == ProtoMode.Tcp,
+                    cam.address,
+                )
+            }.getOrNull()
+            val reply = runCatching { JSONObject(raw ?: "{}") }.getOrNull()
+            withContext(Dispatchers.Main) {
+                imageReadBusy = false
+                if (reply == null || !reply.optBoolean("ok", false)) {
+                    val error = reply?.optString("error").orEmpty().ifEmpty { "camera did not answer" }
+                    imageReadStatus = "Read ${cam.name} FAILED: $error"
+                    setStatusMsg(imageReadStatus)
+                    return@withContext
+                }
+                reply.optJSONObject("values")?.let { applyImageValues(it) }
+                val read = reply.optInt("read", 0)
+                val refused = reply.optJSONArray("refused")
+                val names = buildList {
+                    if (refused != null) for (i in 0 until refused.length()) add(refused.optString(i))
+                }
+                var msg = "Read $read settings from ${cam.name}"
+                if (names.isNotEmpty()) msg += " — camera refused: ${names.joinToString(", ")}"
+                imageReadStatus = msg
+                setStatusMsg(msg)
+            }
+        }
+    }
+
+    private fun aeIndexToByte(index: Int): Int = when (index) {
+        1 -> 0x03
+        2 -> 0x0A
+        3 -> 0x0B
+        4 -> 0x0D
+        else -> 0x00
+    }
+
+    private fun imageValuesJson(): JSONObject = JSONObject().apply {
+        put("ae_mode", aeMode)
+        put("shutter", shutter)
+        put("iris", iris)
+        put("gain_limit", gainLimit)
+        put("bright_lvl", brightLvl)
+        put("expcomp_on", false)
+        put("expcomp_lvl", 7)
+        put("backlight", backlight)
+        put("wdr", wdr)
+        put("nr2d", nr2d)
+        put("nr3d", nr3d)
+        put("flicker", flicker)
+        put("gamma", gamma)
+        put("lowlight", lowlight)
+        put("aperture", aperture)
+        put("brightness", brightness)
+        put("contrast", contrast)
+        put("saturation", saturation)
+        put("wb_mode", wbMode)
+        put("awb_sens", 1)
+        put("r_gain", rGain)
+        put("b_gain", bGain)
+        put("flip", flip)
+        put("bw", bw)
+    }
+
+    private fun applyImageValues(o: JSONObject) {
+        aeMode = o.optInt("ae_mode", aeMode).coerceIn(0, 4)
+        shutter = o.optInt("shutter", shutter).coerceIn(0, 20)
+        iris = o.optInt("iris", iris).coerceIn(0, 20)
+        gainLimit = o.optInt("gain_limit", gainLimit).coerceIn(0, 15)
+        brightLvl = o.optInt("bright_lvl", brightLvl).coerceIn(0, 23)
+        backlight = o.optBoolean("backlight", backlight)
+        wdr = o.optInt("wdr", wdr).coerceIn(0, 7)
+        nr2d = o.optInt("nr2d", nr2d).coerceIn(0, 7)
+        nr3d = o.optInt("nr3d", nr3d).coerceIn(0, 8)
+        flicker = o.optInt("flicker", flicker).coerceIn(0, 2)
+        gamma = o.optInt("gamma", gamma).coerceIn(0, 4)
+        lowlight = o.optBoolean("lowlight", lowlight)
+        aperture = o.optInt("aperture", aperture).coerceIn(0, 15)
+        brightness = o.optInt("brightness", brightness).coerceIn(0, 14)
+        contrast = o.optInt("contrast", contrast).coerceIn(0, 14)
+        saturation = o.optInt("saturation", saturation).coerceIn(0, 14)
+        wbMode = o.optInt("wb_mode", wbMode).coerceIn(0, 11)
+        rGain = o.optInt("r_gain", rGain).coerceIn(0, 255)
+        bGain = o.optInt("b_gain", bGain).coerceIn(0, 255)
+        flip = o.optInt("flip", flip).coerceIn(0, 3)
+        bw = o.optBoolean("bw", bw)
+    }
+
+    /** Send the full picture from a preset, including rows Android does not show. */
+    private fun sendAllFromSettings(o: JSONObject) {
+        sendVisca("Preset exposure", "ae_mode", aeIndexToByte(o.optInt("ae_mode", aeMode)))
+        val ops = listOf(
+            "shutter" to o.optInt("shutter", shutter),
+            "iris" to o.optInt("iris", iris),
+            "gain_limit" to o.optInt("gain_limit", gainLimit),
+            "bright" to o.optInt("bright_lvl", brightLvl),
+            "expcomp_onoff" to if (o.optBoolean("expcomp_on", false)) 1 else 0,
+            "expcomp" to o.optInt("expcomp_lvl", 7),
+            "backlight" to if (o.optBoolean("backlight", backlight)) 1 else 0,
+            "wdr" to o.optInt("wdr", wdr),
+            "nr2d" to o.optInt("nr2d", nr2d),
+            "nr3d" to o.optInt("nr3d", nr3d),
+            "flicker" to o.optInt("flicker", flicker),
+            "gamma" to o.optInt("gamma", gamma),
+            "lowlight" to if (o.optBoolean("lowlight", lowlight)) 1 else 0,
+            "aperture" to o.optInt("aperture", aperture),
+            "brightness" to o.optInt("brightness", brightness),
+            "contrast" to o.optInt("contrast", contrast),
+            "saturation" to o.optInt("saturation", saturation),
+            "wb_mode" to o.optInt("wb_mode", wbMode),
+            "awb_sens" to o.optInt("awb_sens", 1),
+            "rgain" to o.optInt("r_gain", rGain),
+            "bgain" to o.optInt("b_gain", bGain),
+            "flip" to o.optInt("flip", flip),
+            "bw" to if (o.optBoolean("bw", bw)) 1 else 0,
+        )
+        for ((op, value) in ops) {
+            sendVisca("Preset $op", op, value)
+        }
+    }
+
+    /** Presets that show for the selected camera: "all cameras" plus this camera. */
+    fun visiblePresetIndices(): List<Int> {
+        val cam = current()
+        return presets.indices.filter { presets[it].cameraIp.isEmpty() || presets[it].cameraIp == cam.ip }
+    }
+
+    fun savePreset() {
+        val typed = presetName.trim()
+        val name = typed.ifEmpty { "${current().name} look ${presets.size + 1}" }
+        val cam = current()
+        presets.add(
+            SavedPreset(
+                name = name,
+                cameraName = if (presetAllCameras) "" else cam.name,
+                cameraIp = if (presetAllCameras) "" else cam.ip,
+                settings = imageValuesJson(),
+            )
+        )
+        presetName = ""
+        savePresets()
+        presetStatus = "Saved \"$name\""
+        setStatusMsg(presetStatus)
+    }
+
+    fun applyPreset(index: Int) {
+        val preset = presets.getOrNull(index) ?: return
+        applyImageValues(preset.settings)
+        sendAllFromSettings(preset.settings)
+        presetStatus = "Applied preset \"${preset.name}\" to ${current().name}"
+        setStatusMsg(presetStatus)
+    }
+
+    fun renamePreset(index: Int) {
+        val name = presetName.trim()
+        if (name.isEmpty()) {
+            presetStatus = "Type the new name in the preset name box first"
+            return
+        }
+        val preset = presets.getOrNull(index) ?: return
+        presets[index] = preset.copy(name = name)
+        presetName = ""
+        savePresets()
+        presetStatus = "Renamed preset to \"$name\""
+        setStatusMsg(presetStatus)
+    }
+
+    fun deletePreset(index: Int) {
+        val preset = presets.getOrNull(index) ?: return
+        presets.removeAt(index)
+        savePresets()
+        presetStatus = "Deleted preset \"${preset.name}\""
+        setStatusMsg(presetStatus)
+    }
+
+    fun movePreset(index: Int, delta: Int) {
+        val target = index + delta
+        if (index !in presets.indices || target !in presets.indices) return
+        val moved = presets.removeAt(index)
+        presets.add(target, moved)
+        savePresets()
+    }
+
+    private fun loadPresets() {
+        presets.clear()
+        val live = runCatching { presetsFile.takeIf { it.isFile }?.readText() }.getOrNull()
+        val backup = runCatching {
+            File(presetsFile.parentFile, "fomako-presets.json.bak").takeIf { it.isFile }?.readText()
+        }.getOrNull()
+        val text = live ?: backup ?: return
+        runCatching {
+            val arr = JSONArray(text)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val cam = o.optJSONObject("camera")
+                presets.add(
+                    SavedPreset(
+                        name = o.optString("name", "Preset ${i + 1}"),
+                        cameraName = cam?.optString("name").orEmpty(),
+                        cameraIp = cam?.optString("ip").orEmpty(),
+                        settings = o.optJSONObject("settings") ?: JSONObject(),
+                    )
+                )
+            }
+        }.onFailure {
+            // A corrupt file falls back to the .bak copy, then to an empty list.
+            if (live != null && backup != null) {
+                presets.clear()
+                runCatching {
+                    val arr = JSONArray(backup)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val cam = o.optJSONObject("camera")
+                        presets.add(
+                            SavedPreset(
+                                name = o.optString("name", "Preset ${i + 1}"),
+                                cameraName = cam?.optString("name").orEmpty(),
+                                cameraIp = cam?.optString("ip").orEmpty(),
+                                settings = o.optJSONObject("settings") ?: JSONObject(),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun savePresets() {
+        try {
+            val arr = JSONArray()
+            for (p in presets) {
+                arr.put(
+                    JSONObject().apply {
+                        put("name", p.name)
+                        if (p.cameraIp.isNotEmpty()) {
+                            put("camera", JSONObject().apply {
+                                put("name", p.cameraName)
+                                put("ip", p.cameraIp)
+                            })
+                        }
+                        put("settings", p.settings)
+                    }
+                )
+            }
+            val tmp = File(presetsFile.parentFile, "fomako-presets.json.tmp")
+            tmp.writeText(arr.toString(2))
+            if (presetsFile.isFile) {
+                presetsFile.copyTo(File(presetsFile.parentFile, "fomako-presets.json.bak"), overwrite = true)
+            }
+            if (presetsFile.exists()) presetsFile.delete()
+            if (!tmp.renameTo(presetsFile)) {
+                tmp.copyTo(presetsFile, overwrite = true)
+                tmp.delete()
+            }
+        } catch (_: Throwable) {
+        }
     }
 }

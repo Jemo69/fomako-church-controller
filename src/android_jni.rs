@@ -161,3 +161,158 @@ pub extern "system" fn Java_com_fomako_controller_RustBridge_nativeScanSubnet<'c
         })
         .resolve::<ThrowRuntimeExAndDefault>()
 }
+
+// ---------------------------------------------------------------- image read (§5.3)
+
+#[derive(Serialize, Default)]
+struct ReadValues {
+    ae_mode: u8,
+    shutter: u8,
+    iris: u8,
+    gain_limit: u8,
+    bright_lvl: u8,
+    expcomp_on: bool,
+    expcomp_lvl: u8,
+    backlight: bool,
+    wdr: u8,
+    nr2d: u8,
+    nr3d: u8,
+    flicker: u8,
+    gamma: u8,
+    lowlight: bool,
+    aperture: u8,
+    brightness: u8,
+    contrast: u8,
+    saturation: u8,
+    wb_mode: u8,
+    r_gain: u8,
+    b_gain: u8,
+    flip: u8,
+    bw: bool,
+}
+
+#[derive(Serialize)]
+struct ReadReply {
+    ok: bool,
+    error: String,
+    read: usize,
+    refused: Vec<String>,
+    values: ReadValues,
+}
+
+fn apply_read_value(values: &mut ReadValues, index: usize, raw: u8) -> bool {
+    match index {
+        0 => {
+            values.ae_mode = match raw {
+                0x00 => 0,
+                0x03 => 1,
+                0x0A => 2,
+                0x0B => 3,
+                0x0D => 4,
+                _ => return false,
+            }
+        }
+        1 => values.shutter = raw.min(20),
+        2 => values.iris = raw.min(20),
+        3 => values.gain_limit = raw.min(15),
+        4 => values.bright_lvl = raw.min(23),
+        5 => values.expcomp_on = raw != 0,
+        6 => values.expcomp_lvl = raw,
+        7 => values.backlight = raw != 0,
+        8 => values.wdr = raw.min(7),
+        9 => values.nr2d = raw.min(7),
+        10 => values.nr3d = raw.min(8),
+        11 => values.flicker = raw.min(2),
+        12 => values.gamma = raw.min(4),
+        13 => values.lowlight = raw != 0,
+        14 => values.aperture = raw.min(15),
+        15 => values.brightness = raw.min(14),
+        16 => values.contrast = raw.min(14),
+        17 => values.saturation = raw.min(14),
+        18 => values.wb_mode = raw.min(11),
+        19 => values.r_gain = raw,
+        20 => values.b_gain = raw,
+        21 => values.flip = raw.min(3),
+        22 => values.bw = raw != 0,
+        _ => return false,
+    }
+    true
+}
+
+fn read_camera_values(ip: &str, port: u16, proto: Protocol, address: u8) -> ReadReply {
+    let mut values = ReadValues {
+        shutter: 10,
+        iris: 8,
+        gain_limit: 8,
+        bright_lvl: 8,
+        expcomp_lvl: 7,
+        nr2d: 3,
+        nr3d: 5,
+        gamma: 2,
+        aperture: 8,
+        brightness: 7,
+        contrast: 7,
+        saturation: 4,
+        r_gain: 32,
+        b_gain: 32,
+        ..ReadValues::default()
+    };
+    if visca::query_quick(ip, port, proto, &visca::pan_tilt_pos_inq(address)).is_err() {
+        return ReadReply {
+            ok: false,
+            error: "camera did not answer — check power, IP and the protocol".into(),
+            read: 0,
+            refused: Vec::new(),
+            values,
+        };
+    }
+    let mut read = 0;
+    let mut refused = Vec::new();
+    for (index, spec) in visca::IMAGE_INQUIRIES.iter().enumerate() {
+        match visca::query_quick(ip, port, proto, &(spec.command)(address)) {
+            Ok(reply) => match (spec.parse)(&reply) {
+                Some(raw) if apply_read_value(&mut values, index, raw) => read += 1,
+                _ => refused.push(spec.name.to_string()),
+            },
+            Err(_) => refused.push(spec.name.to_string()),
+        }
+    }
+    ReadReply {
+        ok: true,
+        error: String::new(),
+        read,
+        refused,
+        values,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_fomako_controller_RustBridge_nativeReadSettings<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    ip: JString<'caller>,
+    port: jint,
+    is_tcp: jboolean,
+    address: jint,
+) -> JString<'caller> {
+    unowned_env
+        .with_env(|env| -> Result<JString<'caller>, jni::errors::Error> {
+            let ip_str = ip.try_to_string(env)?;
+            let proto = if is_tcp {
+                Protocol::IpViscaTcp
+            } else {
+                Protocol::SonyUdp
+            };
+            let reply = read_camera_values(
+                &ip_str,
+                port.clamp(1, 65535) as u16,
+                proto,
+                address.clamp(1, 7) as u8,
+            );
+            let json = serde_json::to_string(&reply).unwrap_or_else(|_| {
+                "{\"ok\":false,\"error\":\"serialize failed\",\"read\":0,\"refused\":[]}".into()
+            });
+            JString::from_str(env, json)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}

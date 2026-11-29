@@ -96,6 +96,127 @@ impl Default for CameraConfig {
     }
 }
 
+/// The complete image-settings set — everything the Image page writes and the
+/// §5.3 inquiries read back. Used for saved presets and for a camera read, so
+/// there is one shape for "the picture" instead of two parallel lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImageSettings {
+    pub ae_mode: u8,
+    pub shutter: u8,
+    pub iris: u8,
+    pub gain_limit: u8,
+    pub bright_lvl: u8,
+    pub expcomp_on: bool,
+    pub expcomp_lvl: u8,
+    pub backlight: bool,
+    pub wdr: u8,
+    pub nr2d: u8,
+    pub nr3d: u8,
+    pub flicker: u8,
+    pub gamma: u8,
+    pub lowlight: bool,
+    pub aperture: u8,
+    pub brightness: u8,
+    pub contrast: u8,
+    pub saturation: u8,
+    pub wb_mode: u8,
+    pub awb_sens: u8,
+    pub r_gain: u8,
+    pub b_gain: u8,
+    pub flip: u8,
+    pub bw: bool,
+}
+
+impl Default for ImageSettings {
+    fn default() -> Self {
+        ImageSettings {
+            ae_mode: 0,
+            shutter: 10,
+            iris: 8,
+            gain_limit: 8,
+            bright_lvl: 8,
+            expcomp_on: false,
+            expcomp_lvl: 7,
+            backlight: false,
+            wdr: 0,
+            nr2d: 3,
+            nr3d: 5,
+            flicker: 0,
+            gamma: 2,
+            lowlight: false,
+            aperture: 8,
+            brightness: 7,
+            contrast: 7,
+            saturation: 4,
+            wb_mode: 0,
+            awb_sens: 1,
+            r_gain: 32,
+            b_gain: 32,
+            flip: 0,
+            bw: false,
+        }
+    }
+}
+
+impl ImageSettings {
+    pub fn capture(app: &App) -> Self {
+        ImageSettings {
+            ae_mode: app.ae_mode,
+            shutter: app.shutter,
+            iris: app.iris,
+            gain_limit: app.gain_limit,
+            bright_lvl: app.bright_lvl,
+            expcomp_on: app.expcomp_on,
+            expcomp_lvl: app.expcomp_lvl,
+            backlight: app.backlight,
+            wdr: app.wdr,
+            nr2d: app.nr2d,
+            nr3d: app.nr3d,
+            flicker: app.flicker,
+            gamma: app.gamma,
+            lowlight: app.lowlight,
+            aperture: app.aperture,
+            brightness: app.brightness,
+            contrast: app.contrast,
+            saturation: app.saturation,
+            wb_mode: app.wb_mode,
+            awb_sens: app.awb_sens,
+            r_gain: app.r_gain,
+            b_gain: app.b_gain,
+            flip: app.flip,
+            bw: app.bw,
+        }
+    }
+
+    pub fn apply(&self, app: &mut App) {
+        app.ae_mode = self.ae_mode;
+        app.shutter = self.shutter;
+        app.iris = self.iris;
+        app.gain_limit = self.gain_limit;
+        app.bright_lvl = self.bright_lvl;
+        app.expcomp_on = self.expcomp_on;
+        app.expcomp_lvl = self.expcomp_lvl;
+        app.backlight = self.backlight;
+        app.wdr = self.wdr;
+        app.nr2d = self.nr2d;
+        app.nr3d = self.nr3d;
+        app.flicker = self.flicker;
+        app.gamma = self.gamma;
+        app.lowlight = self.lowlight;
+        app.aperture = self.aperture;
+        app.brightness = self.brightness;
+        app.contrast = self.contrast;
+        app.saturation = self.saturation;
+        app.wb_mode = self.wb_mode;
+        app.awb_sens = self.awb_sens;
+        app.r_gain = self.r_gain;
+        app.b_gain = self.b_gain;
+        app.flip = self.flip;
+        app.bw = self.bw;
+    }
+}
+
 pub struct App {
     pub cameras: Vec<CameraConfig>,
     pub selected: usize,
@@ -140,6 +261,23 @@ pub struct App {
     pub b_gain: u8,
     pub flip: u8, // 0 off 1 H 2 V 3 HV
     pub bw: bool,
+
+    // Reading the same settings back from the camera (§5.3 inquiries).
+    pub image_read_status: String,
+    /// Set by launch and by `select_camera`; the poll starts the read so no
+    /// camera socket ever runs on the UI thread.
+    pub read_pending: bool,
+    pub read_busy: bool,
+    pub read_gen: Arc<AtomicU64>,
+    pub read_slot: Arc<Mutex<Vec<crate::actions::ReadEvent>>>,
+    pub read_waker: Option<rune::Waker>,
+
+    // User-defined image presets (src/presets.rs).
+    pub presets: Vec<crate::presets::Preset>,
+    pub preset_name: TextEdit,
+    /// false = save for the selected camera, true = for every camera.
+    pub preset_all_cameras: bool,
+    pub preset_status: String,
 
     // picture-edit preview modifiers (0..100)
     pub pic_bright: i32,
@@ -338,6 +476,16 @@ impl App {
             b_gain: 32,
             flip: 0,
             bw: false,
+            image_read_status: "Settings on screen are the app defaults — not read yet.".to_string(),
+            read_pending: cfg!(not(target_arch = "wasm32")),
+            read_busy: false,
+            read_gen: Arc::new(AtomicU64::new(0)),
+            read_slot: Arc::new(Mutex::new(Vec::new())),
+            read_waker: None,
+            presets: crate::presets::load(),
+            preset_name: TextEdit::new(""),
+            preset_all_cameras: false,
+            preset_status: "Save the current picture as a named preset, then apply it in one click.".to_string(),
             pic_bright: 0,
             pic_contrast: 0,
             pic_sat: 0,
@@ -444,6 +592,12 @@ impl App {
     /// always leaves tracking off until it is switched on again.
     pub fn select_camera(&mut self, i: usize) {
         self.selected = i.min(self.cameras.len().saturating_sub(1));
+        // The new camera's own picture may differ; read it when the poll runs
+        // (native only — a browser cannot open camera sockets).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.read_pending = true;
+        }
         self.track_on = false;
         self.track_status = if self.follow_on && self.selected == self.follow_follower {
             "Off — driven by cross-camera follow".to_string()
@@ -476,6 +630,35 @@ impl App {
                 error
             )),
         }
+    }
+
+    /// Persist the saved image presets (atomic write + `.bak`).
+    pub fn save_presets(&mut self) {
+        match crate::presets::save(&self.presets) {
+            Ok(()) => {
+                self.preset_status = format!(
+                    "Saved {} preset{} to fomako-presets.json",
+                    self.presets.len(),
+                    if self.presets.len() == 1 { "" } else { "s" }
+                );
+            }
+            Err(error) => {
+                self.preset_status = format!("Could not save presets: {}", error);
+                self.push_log(format!("Preset save failed: {}", error));
+            }
+        }
+    }
+
+    /// Presets that apply to the selected camera: "All cameras" entries plus
+    /// ones saved for this camera's name + IP.
+    pub fn presets_for_selected(&self) -> Vec<usize> {
+        let cam = self.current();
+        self.presets
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| crate::presets::applies_to(p, cam))
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn ae_byte(&self) -> u8 {

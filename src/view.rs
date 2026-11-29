@@ -602,7 +602,8 @@ fn hint_card(t: rune::tok::Theme, msg: &str) -> El {
 fn image_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     col().key("image").w_full().px(16.0).py(14.0).gap(10.0)
         .child(text(format!("Image settings → {} @ {}", s.current().name, s.current().ip)).w_full().wrap().font(type_::TITLE).color(t.text))
-        .child(text("Pick a value with − / +, then press Apply to send it to the camera. Mode chips send immediately.".to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
+        .child(text("Pick a value with − / +, then press Apply to send it to the camera. Mode chips send immediately. Read the camera first so the page shows what is actually set on it.".to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
+        .child(image_read_row(s, t, dark, touch))
         .child(section_title(t, "Exposure"))
         .child(exposure_row(s, t, dark, touch))
         .child(setting_row(t, dark, touch, "shutter", "Shutter speed", "Higher number = longer exposure", "VISCA 4A", 0, 20, s.shutter,
@@ -648,6 +649,87 @@ fn image_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             |s: &mut App| { s.flip = (s.flip + 1) % 4; actions::apply_flip(s); }))
         .child(toggle_row(t, dark, touch, "bw", "Picture mode", if s.bw { "Black & white" } else { "Colour" }, if s.bw { "Switch to colour" } else { "Switch to B&W" },
             |s: &mut App| { s.bw = !s.bw; actions::apply_bw(s); }))
+        .child(presets_card(s, t, dark, touch))
+}
+
+/// Read the camera's real image settings into the page (manual §5.3).
+/// Runs in the background; a silent firmware leaves that row alone.
+fn image_read_row(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
+    let bh = if touch { 44.0 } else { 30.0 };
+    col().key("image-read").w_full().padding(12.0).radius(8.0).gap(8.0)
+        .fill(t.card).border(1.0, t.card_border)
+        .child(row().w_full().gap(8.0).center_y().flex_wrap()
+            .child(section_title(t, "Settings on the camera"))
+            .child(text(s.image_read_status.clone()).font(type_::LABEL).color(t.text_secondary)
+                .grow(1.0).min_w(160.0).wrap())
+            .child(if s.read_busy {
+                btn_labeled("Reading…", "Reading settings from the camera", "image-read", t, 104.0, bh, |_s: &mut App| {})
+            } else {
+                accent_btn_labeled("Read from camera", "Read the image settings from the camera", "image-read", dark, 148.0, bh,
+                    actions::read_settings)
+            }))
+        .child(text("Reads exposure, shutter, iris, gain, bright, expcomp, backlight, WDR, NR, flicker, gamma, low-light, aperture, brightness, contrast, saturation, white balance, R/B gain, flip and B/W. Rows the camera does not answer stay as they are.".to_owned())
+            .w_full().wrap().font(type_::LABEL).color(t.text_secondary))
+}
+
+/// Named image presets: save the whole picture once, then re-apply it in one
+/// click instead of setting twenty rows by hand on every camera.
+fn presets_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
+    let bh = if touch { 44.0 } else { 30.0 };
+    let rows = s.presets_for_selected();
+    let mut card = col().key("presets").w_full().padding(12.0).radius(8.0).gap(8.0)
+        .fill(t.card).border(1.0, t.card_border)
+        .child(row().w_full().gap(8.0).center_y().flex_wrap()
+            .child(section_title(t, "Saved presets"))
+            .child(text(s.preset_status.clone()).font(type_::LABEL).color(t.text_secondary)
+                .grow(1.0).min_w(160.0).wrap()))
+        .child(text("Saves the picture only (no pan/tilt) as fomako-presets.json. \"All cameras\" presets show on every camera; others show on the camera they were saved from.".to_owned())
+            .w_full().wrap().font(type_::LABEL).color(t.text_secondary))
+        .child(row().w_full().gap(8.0).center_y().flex_wrap()
+            .child(text("Name:".to_owned()).font(type_::BODY).color(t.text).w(48.0))
+            .child(text_input(&s.preset_name, field_style()).single_line().key("preset-name")
+                .grow(1.0).min_w(140.0)
+                .placeholder("e.g. Candlelight service".to_owned(), t.text_secondary)
+                .on_edit(|s: &mut App| &mut s.preset_name))
+            .child(btn_labeled(
+                if s.preset_all_cameras { "For: all cameras" } else { "For: this camera" },
+                "Choose whether the preset applies to all cameras or only this one",
+                "preset-scope", t, 148.0, bh,
+                |s: &mut App| s.preset_all_cameras = !s.preset_all_cameras,
+            ))
+            .child(accent_btn_labeled("Save current as…", "Save the current image settings as a preset", "preset-save", dark, 156.0, bh,
+                actions::save_preset)));
+
+    if rows.is_empty() {
+        card = card.child(text("No presets for this camera yet. Set the picture how you like it, type a name above and press Save current as…".to_owned())
+            .w_full().wrap().font(type_::LABEL).color(t.text_secondary));
+        return card;
+    }
+
+    for (row_no, index) in rows.iter().enumerate() {
+        let preset = &s.presets[*index];
+        let index = *index;
+        let name = preset.name.clone();
+        let scope = preset.camera_label().to_string();
+        card = card.child(
+            row().key(format!("preset-{}", index)).w_full().min_h(bh + 10.0).py(4.0).gap(8.0).center_y().flex_wrap()
+                .child(col().key(format!("preset-{}-text", index)).grow(1.0).min_w(150.0).gap(2.0)
+                    .child(text(format!("{}. {}", row_no + 1, name)).font(type_::BODY).color(t.text).wrap())
+                    .child(text(scope).font(type_::LABEL).color(t.text_secondary)))
+                .child(btn_labeled("↑", &format!("Move {} up", name), &format!("preset-{}-up", index), t, 38.0, bh,
+                    move |s: &mut App| actions::move_preset(s, index, -1)))
+                .child(btn_labeled("↓", &format!("Move {} down", name), &format!("preset-{}-down", index), t, 38.0, bh,
+                    move |s: &mut App| actions::move_preset(s, index, 1)))
+                .child(btn_labeled("Rename", &format!("Rename {} to the name in the box", name), &format!("preset-{}-rename", index), t, 78.0, bh,
+                    move |s: &mut App| actions::rename_preset(s, index)))
+                .child(accent_btn_labeled("Apply", &format!("Apply preset {}", name), &format!("preset-{}-apply", index), dark, 72.0, bh,
+                    move |s: &mut App| actions::apply_preset(s, index)))
+                .child(btn_labeled("Delete", &format!("Delete preset {}", name), &format!("preset-{}-delete", index), t, 72.0, bh,
+                    move |s: &mut App| actions::delete_preset(s, index)))
+        );
+    }
+    card.child(text("Rename uses the name box above. Apply sends every picture setting to the selected camera.".to_owned())
+        .w_full().wrap().font(type_::LABEL).color(t.text_secondary))
 }
 
 fn set_ae_mode(s: &mut App, code: u8) {
@@ -947,18 +1029,20 @@ fn camera_list(s: &App, t: rune::tok::Theme, touch: bool) -> El {
                     s.select_camera(i);
                     s.set_status(format!("Selected {}", s.current().name.clone()));
                 }))
-                .child(btn_labeled("Test", &format!("Test {}", name), &format!("test-{}", i), t, 64.0, bh, move |s: &mut App| {
+                .child(btn_labeled("Test", &format!("Test {} and read its image settings", name), &format!("test-{}", i), t, 64.0, bh, move |s: &mut App| {
                     if s.follow_on && i == s.follow_follower {
                         s.set_status("Stop cross-camera follow before testing the follower.".into());
                         return;
                     }
                     let cam = s.cameras.get(i).cloned().unwrap_or_default();
                     let payload = crate::visca::pan_tilt_drive(cam.address, 8, 8, crate::visca::PtDir::Stop);
-                    let hex = crate::visca::hex(&payload);
-                    match crate::visca::send_blocking(&cam.ip, cam.protocol.port(), cam.protocol.to_protocol(), &payload) {
-                        Ok(msg) => s.set_status(format!("Test {} OK: {} [{}]", cam.name, msg, hex)),
-                        Err(e) => s.set_status(format!("Test {} FAILED {}: {}", cam.name, cam.ip, e)),
+                    if let Err(e) = crate::visca::send_blocking(&cam.ip, cam.protocol.port(), cam.protocol.to_protocol(), &payload) {
+                        s.set_status(format!("Test {} FAILED {}: {}", cam.name, cam.ip, e));
+                        return;
                     }
+                    // Test = does it answer, and what picture is actually set there.
+                    let summary = crate::actions::read_camera_sync(s, i);
+                    s.set_status(summary);
                 }))
         );
     }

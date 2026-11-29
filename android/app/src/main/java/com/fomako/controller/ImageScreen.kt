@@ -17,6 +17,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageScreen(state: ControllerState) {
     val cam = state.current()
@@ -41,6 +43,31 @@ fun ImageScreen(state: ControllerState) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+
+    // Read what the camera actually has, so the page is not just app defaults.
+    SettingsCard("Settings on the camera") {
+        Text(
+            text = state.imageReadStatus,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Button(
+                onClick = { state.readImageSettings() },
+                enabled = !state.imageReadBusy,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) { Text(if (state.imageReadBusy) "Reading…" else "Read from camera") }
+        }
+        Text(
+            text = "Reads exposure, shutter, iris, gain, bright, backlight, WDR, noise reduction, flicker, gamma, low-light, aperture, brightness, contrast, saturation, white balance, R/B gain, flip and B/W. Rows the camera does not answer stay as they are.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 
     // Exposure
     SettingsCard("Exposure") {
@@ -248,6 +275,73 @@ fun ImageScreen(state: ControllerState) {
             state.bw = !state.bw
             state.sendVisca("B/W", "bw", if (state.bw) 1 else 0)
         }
+    }
+
+    // Saved presets — the whole picture in one tap, re-orderable.
+    SettingsCard("Saved presets") {
+        Text(
+            text = state.presetStatus,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = state.presetName,
+            onValueChange = { state.presetName = it },
+            label = { Text("Preset name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedButton(
+                onClick = { state.presetAllCameras = !state.presetAllCameras },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) { Text(if (state.presetAllCameras) "For: all cameras" else "For: this camera") }
+            Button(
+                onClick = { state.savePreset() },
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+            ) { Text("Save current as…") }
+        }
+        val rows = state.visiblePresetIndices()
+        if (rows.isEmpty()) {
+            Text(
+                text = "No presets for this camera yet. Set the picture how you like it, type a name above and tap Save current as…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        for (index in rows) {
+            val preset = state.presets[index]
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(preset.name, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    text = if (preset.cameraIp.isEmpty()) "All cameras" else preset.cameraName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(onClick = { state.movePreset(index, -1) }) { Text("↑") }
+                    OutlinedButton(onClick = { state.movePreset(index, 1) }) { Text("↓") }
+                    OutlinedButton(onClick = { state.renamePreset(index) }) { Text("Rename") }
+                    Button(onClick = { state.applyPreset(index) }) { Text("Apply") }
+                    OutlinedButton(onClick = { state.deletePreset(index) }) { Text("Delete") }
+                }
+            }
+        }
+        Text(
+            text = "Rename uses the name box above. Apply sends every picture setting to the selected camera. Saved in fomako-presets.json in the app files folder.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

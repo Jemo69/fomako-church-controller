@@ -23,6 +23,9 @@ pub mod look;
 #[path = "model.rs"]
 pub mod model;
 #[cfg(not(target_os = "android"))]
+#[path = "presets.rs"]
+pub mod presets;
+#[cfg(not(target_os = "android"))]
 #[path = "preview.rs"]
 pub mod preview;
 #[cfg(not(target_os = "android"))]
@@ -151,6 +154,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.preview_waker = Some(waker.clone());
     s.follow_waker = Some(waker.clone());
     s.action_waker = Some(waker.clone());
+    s.read_waker = Some(waker.clone());
     s.update_waker = Some(waker);
 }
 
@@ -164,6 +168,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut rune::Tx) -> bool {
     let mut changed = s.scan_poll(tx);
     changed |= s.follow_poll();
     changed |= actions::poll_action_replies(s);
+    changed |= actions::poll_read(s);
     changed |= preview::poll(s, clock, tx);
     changed |= actions::poll_look(s, clock);
     changed |= update::poll(s, clock, tx);
