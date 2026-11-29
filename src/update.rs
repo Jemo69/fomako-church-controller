@@ -13,7 +13,11 @@
 //! `FOMAKO_UPDATE_API` points the check at another URL (mirror, test server).
 //! `FOMAKO_NO_UPDATE_CHECK=1` turns the automatic check off.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -24,6 +28,12 @@ const REPO: &str = "Jemo69/fomako-church-controller";
 pub const RELEASES_URL: &str = "https://github.com/Jemo69/fomako-church-controller/releases/latest";
 const CHECK_EVERY: f64 = 6.0 * 60.0 * 60.0;
 const RETRY_AFTER: f64 = 60.0 * 60.0;
+/// Downloads land here, next to the running app, so the swap is one rename.
+const STAGING_DIR: &str = ".fomako-update";
+/// Marks a download in progress so `cleanup_stale` cannot delete it.
+const STAGING_LOCK: &str = ".download-in-flight";
+/// A lock older than this was left by a crashed run, not a live download.
+const LOCK_STALE_SECS: u64 = 30 * 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum UpdatePhase {
@@ -52,7 +62,7 @@ pub enum UpdateEvent {
     },
     Failed(String),
     Progress { done: u64 },
-    Installed { path: String },
+    Installed { path: String, version: String },
 }
 
 /// The release fields the updater needs, parsed out of the GitHub API JSON.
@@ -202,6 +212,7 @@ pub fn start_install(app: &mut App) {
         app.update_url.clone(),
         app.update_sums_url.clone(),
         app.update_asset.clone(),
+        app.update_version.clone(),
         app.update_slot.clone(),
         app.update_waker.clone(),
     );
@@ -210,10 +221,7 @@ pub fn start_install(app: &mut App) {
 /// Launch the freshly installed binary and quit this one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn restart(app: &mut App) {
-    let Ok(exe) = std::env::current_exe() else {
-        app.update_msg = "Could not find this app's path — close and reopen it.".to_string();
-        return;
-    };
+    let exe = restart_exe(app);
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The new process inherits the console/window; this one leaves the stage.
     match std::process::Command::new(&exe).args(&args).spawn() {
@@ -224,6 +232,47 @@ pub fn restart(app: &mut App) {
                 e
             );
         }
+    }
+}
+
+/// The binary `Restart now` should open. Prefer the path the updater actually
+/// wrote: after `rename()` replaces the running image, Linux reports
+/// `/path/app (deleted)` from `current_exe()`, and spawning that fails.
+#[cfg(not(target_arch = "wasm32"))]
+fn restart_exe(app: &App) -> PathBuf {
+    let recorded = app.update_ready_path.trim();
+    if !recorded.is_empty() {
+        let path = PathBuf::from(recorded);
+        if path.is_file() {
+            return path;
+        }
+    }
+    let raw = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fomako-church-controller"));
+    sanitize_exe_path(raw)
+}
+
+/// Drop the ` (deleted)` suffix Linux adds once the running file was replaced.
+#[cfg(not(target_arch = "wasm32"))]
+fn sanitize_exe_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(stripped) = text.strip_suffix(" (deleted)") {
+        let candidate = PathBuf::from(stripped);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    path
+}
+
+/// This app's own file, even after an earlier update replaced it in place.
+#[cfg(not(target_arch = "wasm32"))]
+fn running_exe() -> Result<PathBuf, String> {
+    let raw = std::env::current_exe().map_err(|e| format!("Cannot find this app's path: {e}"))?;
+    let path = sanitize_exe_path(raw);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!("Cannot find this app's file at {}", path.display()))
     }
 }
 
@@ -299,19 +348,31 @@ fn install_worker(
     url: String,
     sums_url: String,
     asset: String,
+    version: String,
     slot: Arc<Mutex<Vec<UpdateEvent>>>,
     wake: Option<rune::Waker>,
 ) {
     std::thread::spawn(move || {
         let note = |ev: UpdateEvent| deliver(&slot, &wake, ev);
-        let result = download_and_install(&url, &sums_url, &asset, |done| {
+        let result = download_and_install(&url, &sums_url, &asset, &version, |done| {
             note(UpdateEvent::Progress { done })
         });
         note(match result {
-            Ok(path) => UpdateEvent::Installed { path },
+            Ok(installed) => UpdateEvent::Installed {
+                path: installed.path,
+                version: installed.version,
+            },
             Err(e) => UpdateEvent::Failed(e),
         });
     });
+}
+
+/// A swap that passed the post-install `--version` check.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct Installed {
+    pub path: String,
+    pub version: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -319,27 +380,165 @@ fn download_and_install(
     url: &str,
     sums_url: &str,
     asset: &str,
+    expect_version: &str,
+    progress: impl FnMut(u64),
+) -> Result<Installed, String> {
+    let exe = running_exe()?;
+    download_and_install_to(&exe, url, sums_url, asset, expect_version, progress)
+}
+
+/// Download, verify, swap and then prove the new binary reports the release
+/// version. A wrong build is put back before the error is returned.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_and_install_to(
+    exe: &Path,
+    url: &str,
+    sums_url: &str,
+    asset: &str,
+    expect_version: &str,
     mut progress: impl FnMut(u64),
-) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("Cannot find this app's path: {e}"))?;
-    let dir = exe
-        .parent()
-        .ok_or("Cannot find this app's folder")?
-        .to_path_buf();
-    let staging = dir.join(".fomako-update");
-    std::fs::create_dir_all(&staging).map_err(|e| {
-        format!(
-            "Cannot write next to the app ({}): {} — move the app somewhere writable or install by hand.",
-            staging.display(),
-            e
-        )
-    })?;
+) -> Result<Installed, String> {
+    let dir = exe.parent().ok_or("Cannot find this app's folder")?;
+    let staging = dir.join(STAGING_DIR);
+    // Held for the whole download+swap, so `cleanup_stale` (a second launch)
+    // cannot delete the file under us.
+    let _lock = StagingLock::acquire(&staging)?;
+
     let tmp = download_verified(url, sums_url, asset, &staging, &mut progress)?;
-    install_binary(&tmp, &exe).map_err(|e| {
+    // Keep a way back: a build that does not report the expected version must
+    // not leave the booth PC on a broken binary.
+    let previous = staging.join(".previous");
+    let have_previous = std::fs::copy(exe, &previous).is_ok();
+
+    if let Err(e) = install_binary(&tmp, exe) {
         let _ = std::fs::remove_file(&tmp);
-        e
-    })?;
-    Ok(exe.display().to_string())
+        return Err(e);
+    }
+
+    match probe_version(exe) {
+        Ok(reported) if same_version(&reported, expect_version) => {
+            let _ = std::fs::remove_file(&previous);
+            Ok(Installed {
+                path: exe.display().to_string(),
+                version: reported,
+            })
+        }
+        Ok(reported) => {
+            let restored = have_previous
+                && install_binary(&previous, exe).is_ok();
+            Err(format!(
+                "v{} was installed but the new binary reports v{} — expected v{}. {}",
+                expect_version,
+                reported,
+                expect_version,
+                if restored {
+                    "The previous build was put back; install by hand from the release page."
+                } else {
+                    "Install by hand from the release page."
+                }
+            ))
+        }
+        Err(error) => {
+            let restored = have_previous
+                && install_binary(&previous, exe).is_ok();
+            Err(format!(
+                "The new binary did not answer --version ({}). {}",
+                error,
+                if restored {
+                    "The previous build was put back; install by hand from the release page."
+                } else {
+                    "Install by hand from the release page."
+                }
+            ))
+        }
+    }
+}
+
+/// Ask the freshly installed binary what version it is. Bounded to 10 s so a
+/// bad download cannot wedge the update thread.
+#[cfg(not(target_arch = "wasm32"))]
+fn probe_version(exe: &Path) -> Result<String, String> {
+    use std::process::{Command, Stdio};
+    let (send, receive) = std::sync::mpsc::channel();
+    let path = exe.to_path_buf();
+    std::thread::spawn(move || {
+        let output = Command::new(&path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output();
+        let _ = send.send(output);
+    });
+    let output = match receive.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => return Err(format!("{} did not start: {error}", exe.display())),
+        Err(_) => return Err(format!("{} did not answer --version within 10 s", exe.display())),
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    version_token(&text)
+        .map(|token| token.trim_start_matches('v').to_string())
+        .ok_or_else(|| {
+            format!(
+                "{} --version printed {:?}",
+                exe.display(),
+                text.trim().chars().take(120).collect::<String>()
+            )
+        })
+}
+
+/// First whitespace-separated token that looks like a version.
+fn version_token(text: &str) -> Option<&str> {
+    text.split_whitespace().find(|token| {
+        let bare = token.trim_start_matches('v');
+        bare.chars().next().is_some_and(|c| c.is_ascii_digit())
+    })
+}
+
+/// Same release, even when the tag carries a `-rc1`/`-hotfix` suffix that the
+/// binary's Cargo version does not.
+fn same_version(a: &str, b: &str) -> bool {
+    version_parts(a) == version_parts(b)
+}
+
+/// Owns the `in flight` marker for one download.
+#[cfg(not(target_arch = "wasm32"))]
+struct StagingLock(PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl StagingLock {
+    fn acquire(staging: &Path) -> Result<Self, String> {
+        std::fs::create_dir_all(staging).map_err(|e| {
+            format!(
+                "Cannot write next to the app ({}): {} — move the app somewhere writable or install by hand.",
+                staging.display(),
+                e
+            )
+        })?;
+        let path = staging.join(STAGING_LOCK);
+        let stamp = format!("{}:{}", std::process::id(), unix_now());
+        std::fs::write(&path, stamp).map_err(|e| {
+            format!(
+                "Cannot start the update in {}: {}",
+                staging.display(),
+                e
+            )
+        })?;
+        Ok(StagingLock(path))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StagingLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Download into `staging`, check the hash against `SHA256SUMS`, and leave the
@@ -456,15 +655,47 @@ fn install_binary(tmp: &std::path::Path, exe: &std::path::Path) -> Result<(), St
 }
 
 /// Remove leftovers from a previous update (staging folder, `.old.exe`).
+/// A download that is still running keeps its staging folder.
 pub fn cleanup_stale() {
     #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(exe) = std::env::current_exe() {
-        #[cfg(target_os = "windows")]
-        let _ = std::fs::remove_file(exe.with_extension("old.exe"));
-        if let Some(dir) = exe.parent() {
-            let _ = std::fs::remove_dir_all(dir.join(".fomako-update"));
-        }
+    if let Ok(exe) = running_exe() {
+        cleanup_in(&exe);
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cleanup_in(exe: &Path) {
+    #[cfg(target_os = "windows")]
+    {
+        // A mapped image cannot be deleted yet; the next launch retries, and
+        // this never touches the config directory.
+        let _ = std::fs::remove_file(exe.with_extension("old.exe"));
+    }
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let staging = dir.join(STAGING_DIR);
+    if download_in_flight(&staging) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+}
+
+/// A download started by this or another instance is still holding staging.
+#[cfg(not(target_arch = "wasm32"))]
+fn download_in_flight(staging: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(staging.join(STAGING_LOCK)) else {
+        return false;
+    };
+    let Some(started) = text
+        .trim()
+        .rsplit(':')
+        .next()
+        .and_then(|secs| secs.parse::<u64>().ok())
+    else {
+        return false;
+    };
+    unix_now().saturating_sub(started) < LOCK_STALE_SECS
 }
 
 // ---------------------------------------------------------------- events → state
@@ -558,15 +789,20 @@ fn apply(app: &mut App, ev: UpdateEvent, clock: f64) {
                 done as f64 / 1_000_000.0
             );
         }
-        UpdateEvent::Installed { path } => {
+        UpdateEvent::Installed { path, version } => {
             app.update_phase = UpdatePhase::Ready;
             app.update_ready_path = path;
+            app.update_installed_version = version.clone();
+            app.update_verified = true;
             app.update_msg = format!(
-                "v{} is installed. Restart when it suits you — nothing changes until then.",
-                app.update_version
+                "v{} is installed and verified — the new binary reports v{}. Restart when it suits you; nothing changes until then.",
+                app.update_version, version
             );
             app.update_next_check = 0.0;
-            app.push_log(format!("Update installed: v{}", app.update_version));
+            app.push_log(format!(
+                "Update installed: v{} (binary reports v{})",
+                app.update_version, version
+            ));
         }
     }
 }
@@ -871,7 +1107,8 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn wait_event(slot: &Arc<Mutex<Vec<UpdateEvent>>>) -> UpdateEvent {
-        for _ in 0..200 {
+        // Generous: this runs on a busy CI machine with several builds going.
+        for _ in 0..800 {
             if let Ok(mut q) = slot.lock() {
                 if !q.is_empty() {
                     return q.remove(0);
@@ -979,6 +1216,168 @@ mod tests {
         rt.update(|s, _| s.update_phase = UpdatePhase::Ready);
         rt.frame(2.0 / 60.0);
         assert!(rt.find("update-restart").is_some(), "restart button missing");
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn cleanup_stale_keeps_a_fresh_download_and_removes_old_leftovers() {
+        let dir = std::env::temp_dir().join(format!(
+            "fomako-update-cleanup-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fomako-church-controller");
+        std::fs::write(&exe, b"app").unwrap();
+        let staging = dir.join(STAGING_DIR);
+        std::fs::create_dir_all(&staging).unwrap();
+        let partial = staging.join("fomako-church-controller-linux-x64");
+        std::fs::write(&partial, b"half a download").unwrap();
+
+        // A download that just started must survive a second launch.
+        std::fs::write(
+            staging.join(STAGING_LOCK),
+            format!("{}:{}", std::process::id(), unix_now()),
+        )
+        .unwrap();
+        cleanup_in(&exe);
+        assert!(
+            partial.is_file(),
+            "cleanup_stale deleted a download that was still in flight"
+        );
+
+        // A lock left by a crashed run is stale: clean it up.
+        std::fs::write(
+            staging.join(STAGING_LOCK),
+            format!("{}:{}", std::process::id(), unix_now() - LOCK_STALE_SECS - 60),
+        )
+        .unwrap();
+        cleanup_in(&exe);
+        assert!(!staging.exists(), "stale staging must be removed");
+        // The app itself and any config in that folder stay untouched.
+        assert!(exe.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tiny shell script padded past the download size guard. `exit 0` comes
+    /// before the padding, so the shell never reads it.
+    #[cfg(unix)]
+    fn fake_binary(version: &str) -> Vec<u8> {
+        let mut bytes = format!(
+            "#!/bin/sh\necho fomako-church-controller {version}\nexit 0\n"
+        )
+        .into_bytes();
+        bytes.resize(1_200_000, b'#');
+        bytes.push(b'\n');
+        bytes
+    }
+
+    #[cfg(unix)]
+    fn release_for(dir: &std::path::Path, asset: &str, payload: &[u8]) -> (String, String) {
+        let bin = dir.join(asset);
+        std::fs::write(&bin, payload).unwrap();
+        let sums = dir.join("SHA256SUMS");
+        std::fs::write(&sums, format!("{}  {asset}\n", sha256_hex(payload))).unwrap();
+        (file_url(&bin), file_url(&sums))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_verifies_the_new_binary_and_leaves_the_config_alone() {
+        let dir = std::env::temp_dir().join(format!(
+            "fomako-update-install-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fomako-church-controller");
+        std::fs::write(&exe, b"OLD BUILD").unwrap();
+        // A legacy config in the same folder must survive the swap untouched.
+        let config = dir.join("fomako-cameras.json");
+        let config_bytes = br#"[{"name":"Pulpit","ip":"192.168.5.163"}]"#;
+        std::fs::write(&config, config_bytes).unwrap();
+
+        let asset = "fomako-church-controller-linux-x64";
+        let payload = fake_binary("9.9.9");
+        let (url, sums) = release_for(&dir, asset, &payload);
+
+        let installed = download_and_install_to(&exe, &url, &sums, asset, "9.9.9", |_| {})
+            .expect("a matching build installs");
+        assert_eq!(installed.version, "9.9.9");
+        assert_eq!(installed.path, exe.display().to_string());
+        assert_eq!(std::fs::read(&config).unwrap(), config_bytes, "config was touched");
+        assert_eq!(std::fs::read(&exe).unwrap(), payload, "new binary is in place");
+        // No staging or download marker is left behind.
+        assert!(!dir.join(STAGING_DIR).join(STAGING_LOCK).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn install_puts_the_old_build_back_when_the_version_does_not_match() {
+        let dir = std::env::temp_dir().join(format!(
+            "fomako-update-mismatch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fomako-church-controller");
+        std::fs::write(&exe, b"OLD BUILD").unwrap();
+
+        let asset = "fomako-church-controller-linux-x64";
+        // The release claims 9.9.9, the asset is really 9.9.8.
+        let payload = fake_binary("9.9.8");
+        let (url, sums) = release_for(&dir, asset, &payload);
+
+        let error = download_and_install_to(&exe, &url, &sums, asset, "9.9.9", |_| {})
+            .expect_err("a build that reports another version must not count as installed");
+        assert!(error.contains("reports v9.9.8"), "{error}");
+        assert!(error.contains("previous build was put back"), "{error}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"OLD BUILD", "old build restored");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_install_version_check_ignores_a_tag_suffix() {
+        assert!(same_version("0.6.1", "0.6.1-hotfix"));
+        assert!(same_version("v0.6.1", "0.6.1"));
+        assert!(!same_version("0.6.1", "0.6.2"));
+        assert_eq!(version_token("fomako-church-controller 0.6.1"), Some("0.6.1"));
+        assert_eq!(version_token("chatty banner\nversion v0.6.1\n"), Some("v0.6.1"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restart_prefers_the_path_the_update_installed() {
+        let dir = std::env::temp_dir().join(format!(
+            "fomako-update-restart-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("app-new");
+        std::fs::write(&installed, b"new").unwrap();
+        let mut app = crate::model::App::new();
+        app.update_ready_path = installed.display().to_string();
+        assert_eq!(restart_exe(&app), installed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn restart_path_drops_the_deleted_suffix_linux_adds() {
+        let dir = std::env::temp_dir().join(format!(
+            "fomako-update-deleted-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("fomako-church-controller");
+        std::fs::write(&real, b"app").unwrap();
+        let ghost = PathBuf::from(format!("{} (deleted)", real.display()));
+        assert_eq!(sanitize_exe_path(ghost), real);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

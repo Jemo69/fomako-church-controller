@@ -222,6 +222,10 @@ pub struct App {
     pub update_msg: String,
     /// Version offered by the latest release (empty until a check finds one).
     pub update_version: String,
+    /// What the freshly installed binary reported for `--version`.
+    pub update_installed_version: String,
+    /// True once that reported version matched the release.
+    pub update_verified: bool,
     pub update_url: String,
     pub update_sums_url: String,
     pub update_release_url: String,
@@ -276,7 +280,8 @@ pub struct ScanState {
 
 impl App {
     pub fn new() -> Self {
-        let cameras = load_cameras();
+        let loaded_cameras = load_cameras();
+        let cameras = loaded_cameras.value.unwrap_or_else(default_cameras);
         let saved = crate::follow::load_saved();
         let (follow_leader, follow_follower, follow_pan_offset, follow_tilt_offset, follow_ready) = match &saved {
             Some(sv) if cameras.len() > 1 => {
@@ -387,6 +392,8 @@ impl App {
             update_msg: "Not checked yet — the app looks for a newer release a few seconds after launch."
                 .to_string(),
             update_version: String::new(),
+            update_installed_version: String::new(),
+            update_verified: false,
             update_url: String::new(),
             update_sums_url: String::new(),
             update_release_url: crate::update::RELEASES_URL.to_string(),
@@ -420,7 +427,12 @@ impl App {
                 s.follow_pan_offset, s.follow_tilt_offset
             );
         }
-        s.push_log("FoMaKo controller started (VISCA 52381 / 5678, admin/admin)".into());
+        s.push_log(format!(
+            "FoMaKo controller v{} started (VISCA 52381 / 5678, admin/admin)",
+            crate::update::current()
+        ));
+        s.push_log(format!("Config: {}", crate::store::config_dir().display()));
+        s.push_log(loaded_cameras.note);
         s
     }
 
@@ -453,8 +465,17 @@ impl App {
         self.push_log(msg);
     }
 
-    pub fn save(&self) {
-        save_cameras(&self.cameras);
+    /// Persist cameras into the config directory. A storage failure is never
+    /// swallowed: it lands in the status line and the log.
+    pub fn save(&mut self) {
+        match crate::store::save_json(crate::store::CAMERAS_FILE, &self.cameras) {
+            Ok(_) => {}
+            Err(error) => self.set_status(format!(
+                "Could not save cameras to {}: {}",
+                crate::store::config_path(crate::store::CAMERAS_FILE).display(),
+                error
+            )),
+        }
     }
 
     pub fn ae_byte(&self) -> u8 {
@@ -677,22 +698,22 @@ impl App {
     }
 }
 
-fn config_path() -> std::path::PathBuf {
-    // Keep next to binary / cwd so church PC is portable (USB stick friendly).
-    std::path::PathBuf::from("fomako-cameras.json")
+fn load_cameras() -> crate::store::Loaded<Vec<CameraConfig>> {
+    // One config directory, with a first-run migration from the old portable
+    // copies beside the exe / in the working directory (see src/store.rs).
+    let loaded = crate::store::load_json::<Vec<CameraConfig>>(crate::store::CAMERAS_FILE);
+    if matches!(&loaded.value, Some(v) if v.is_empty()) {
+        // An empty list is not a usable config; treat it as unreadable.
+        return crate::store::Loaded {
+            value: None,
+            source: crate::store::Source::Defaults,
+            note: format!("{} — no cameras in it", loaded.note),
+        };
+    }
+    loaded
 }
 
-fn load_cameras() -> Vec<CameraConfig> {
-    // 1) cwd file, 2) exe dir file, else defaults (2 cams: pulpit + wide)
-    for p in [config_path(), exe_dir_file()] {
-        if let Ok(data) = std::fs::read_to_string(&p) {
-            if let Ok(v) = serde_json::from_str::<Vec<CameraConfig>>(&data) {
-                if !v.is_empty() {
-                    return v;
-                }
-            }
-        }
-    }
+fn default_cameras() -> Vec<CameraConfig> {
     vec![
         CameraConfig {
             name: "Pulpit".into(),
@@ -713,20 +734,6 @@ fn load_cameras() -> Vec<CameraConfig> {
     ]
 }
 
-fn exe_dir_file() -> std::path::PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fomako-cameras.json")))
-        .unwrap_or_else(config_path)
-}
-
-fn save_cameras(cams: &[CameraConfig]) {
-    if let Ok(j) = serde_json::to_string_pretty(cams) {
-        let _ = std::fs::write(config_path(), j);
-        // also try exe dir (may fail without perms; ignore)
-        let _ = std::fs::write(exe_dir_file(), serde_json::to_string_pretty(cams).unwrap_or_default());
-    }
-}
 
 #[cfg(test)]
 mod follow_tests {

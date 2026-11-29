@@ -7,6 +7,7 @@ mod follow;
 mod look;
 mod model;
 mod preview;
+mod store;
 mod update;
 mod visca;
 mod view;
@@ -33,6 +34,16 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn main() {
+    // `--version` is what the updater runs on the freshly installed binary to
+    // prove the swap put the right build in place.
+    if std::env::args().skip(1).any(|arg| arg == "--version" || arg == "-V") {
+        println!("fomako-church-controller {}", update::current());
+        return;
+    }
+    // One line a booth-PC log can be checked against: which build, from where,
+    // and exactly which config directory it reads.
+    println!("fomako-church-controller {}", store::startup_line());
+
     // Clear staging/`.old` leftovers from an earlier update before drawing anything.
     update::cleanup_stale();
     let spec = AppSpec {

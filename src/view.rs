@@ -921,7 +921,7 @@ fn preview_gray(s: &App, _t: rune::tok::Theme) -> El {
 fn cameras_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     col().key("cameras").w_full().px(16.0).py(14.0).gap(12.0)
         .child(text("Cameras — switch, add, remove".to_owned()).w_full().wrap().font(type_::TITLE).color(t.text))
-        .child(text("Stored in fomako-cameras.json next to the app (USB-stick portable). Default: admin/admin. FoMaKo LCD shows the IP.".to_owned()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
+        .child(text(format!("Stored in {} (survives updates; set FOMAKO_CONFIG_DIR for a USB stick). Default: admin/admin. FoMaKo LCD shows the IP.", crate::store::config_path(crate::store::CAMERAS_FILE).display())).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
         .child(camera_list(s, t, touch))
         .child(creds_section(s, t, touch))
         .child(scan_section(s, t, dark, touch))
@@ -1211,7 +1211,7 @@ fn help_page(s: &App, t: rune::tok::Theme, _dark: bool, touch: bool) -> El {
             "Only Gen-3 AI models auto-track on their own. Turn Tracking ON for the leader and OFF for the follower. Point both cameras at the same landmark, press Calibrate, then Start. The follower repeats the leader's pan/tilt aim. Works while both cameras see the subject; it is an aim mapping, not shared subject coordinates — the cameras expose no subject data or tracking-status query over VISCA."))
         .child(help_card(t, "Manual",
             "FoMaKo NDI/SDI/HDMI PTZ User Manual V3.0 (PDF): https://fomako.net/uploads/20230817/fd1bfd181b89ae798bee1f7ed260a7b3.pdf — §§3 remote+menu, 4 network/streaming, 5 VISCA/Pelco lists. IR: * # 7 shows IP, # # # clears presets, * # 6 factory reset."))
-        .child(hint_card(t, "Built with Rune (Rust GPU UI, anomalyco/rune). Runs on Windows / macOS / Linux. Config fomako-cameras.json sits beside the app — copy it to every booth PC."))
+        .child(hint_card(t, &format!("Built with Rune (Rust GPU UI, anomalyco/rune). Runs on Windows / macOS / Linux. Config lives in {} and updates never touch it — copy that folder to another booth PC.", crate::store::config_dir().display())))
 }
 
 fn help_card(t: rune::tok::Theme, title: &str, body: &str) -> El {
@@ -1265,6 +1265,14 @@ fn update_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
                 "Restart now", "Restart the app to use the new version", "update-restart",
                 dark, 140.0, bh, |s: &mut App| update::restart(s),
             ));
+            if s.update_verified && !s.update_installed_version.is_empty() {
+                actions = actions.child(text(format!(
+                    "Installed build reports v{} ✓",
+                    s.update_installed_version
+                ))
+                .font(type_::LABEL)
+                .color(t.text_secondary));
+            }
         }
         UpdatePhase::Idle | UpdatePhase::Failed => {
             actions = actions.child(btn_labeled(
@@ -1285,8 +1293,7 @@ fn update_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             std::env::consts::ARCH
         )
     } else {
-        "Installs over this copy only: cameras and fomako-cameras.json stay put. The app checks at launch and every 6 hours; it never installs or restarts on its own."
-            .to_string()
+        format!("Installs over this copy only: the new binary must report the release version before it counts as installed, and your config in {} is never touched. The app checks at launch and every 6 hours; it never installs or restarts on its own.", crate::store::config_dir().display())
     };
 
     col().key("help-app-updates").w_full().padding(12.0).gap(6.0).radius(8.0)
