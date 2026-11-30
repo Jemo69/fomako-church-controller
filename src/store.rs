@@ -362,7 +362,7 @@ fn is_persistent() -> bool {
 
 // ---------------------------------------------------------------- startup line
 
-/// `v0.6.0 | exe: /path/app | config: /home/me/.config/fomako-church-controller`
+/// `v0.7.0 | exe: /path/app | config: /home/me/.config/fomako-church-controller`
 pub fn startup_line() -> String {
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
