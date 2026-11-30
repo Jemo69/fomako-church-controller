@@ -108,14 +108,14 @@ Scenes: `control image picture cameras help light scan`.
 
 ## Build (in this directory)
 
-Status (v0.6.0):
+Status (v0.7.0):
 - Linux x64: `dist/fomako-church-controller-linux-x64` + `.tar.gz` (app + static ffmpeg bundled — unzip and run, no install)
 - Windows x64: `dist/fomako-church-controller-windows-x64.exe` + `.zip` (app + `ffmpeg.exe` bundled), cross-built here via `cargo zigbuild --target x86_64-pc-windows-gnu`
 - Android: `dist/fomako-church-controller-android.apk` (standalone APK with Rust JNI VISCA/discovery core — direct WiFi control + JPEG preview, no PC needed)
 - Web / phones: `dist/fomako-church-controller-web.zip` (UI + relay + setup sheet)
 - Mac (Apple Silicon + Intel): `dist/fomako-church-controller-mac-arm64` / `-mac-x64` — both built from one `macos-15` runner in CI. Locally it needs a Mac (cross from Linux fails: no Apple `MacOSX.sdk` / `libobjc.tbd`); run `scripts/build-mac.sh` there. Binaries are unsigned, so right-click → Open the first time.
 
-Prebuilt for everyone at [Releases](https://github.com/Jemo69/fomako-church-controller/releases) — current: **v0.6.0**.
+Prebuilt for everyone at [Releases](https://github.com/Jemo69/fomako-church-controller/releases) — current: **v0.7.0**.
 
 `scripts/fetch-ffmpeg.sh [dest]` drops a static ffmpeg next to the app anywhere (used for the bundled zips). The app itself finds ffmpeg via `$FFMPEG_BIN`, `PATH`, its own folder, then per-OS install spots — see Help → "0. Live picture" for what it resolved to on your machine.
 
@@ -153,7 +153,7 @@ On first run the app copies an old `fomako-cameras.json` / `fomako-follow.json` 
 The startup line prints everything needed to check a booth PC:
 
 ```
-fomako-church-controller v0.6.0 | exe: /path/app | config: /home/me/.config/fomako-church-controller
+fomako-church-controller v0.7.0 | exe: /path/app | config: /home/me/.config/fomako-church-controller
 ```
 
 Nothing in an update touches that directory.
