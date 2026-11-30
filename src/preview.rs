@@ -594,7 +594,10 @@ pub fn ensure_native(app: &mut App, clock: f64) {
     app.preview_pending = None;
     // No frames will arrive for the old target, so a live look is no longer live.
     app.look_live = None;
-    app.look_steps_left = 0;
+    if app.look_steps_left > 0 {
+        app.look_steps_left = 0;
+        app.look_status = "Copy style stopped — press Copy style again".to_string();
+    }
     match want {
         None => {
             app.preview_ip.clear();

@@ -105,7 +105,39 @@ pub fn analyze(img: &image::DynamicImage) -> Stats {
     }
 }
 
+/// Refuse absurd pictures before decoding them. A reference photo is read from a
+/// LAN file or the relay, so it must not be able to allocate gigabytes on the
+/// booth PC (decompression bombs, a 100 MP phone panorama).
+const MAX_LOOK_BYTES: usize = 32 * 1024 * 1024;
+const MAX_LOOK_PIXELS: u64 = 40_000_000;
+
 pub fn analyze_bytes(bytes: &[u8]) -> Result<Stats, String> {
+    analyze_bytes_within(bytes, MAX_LOOK_BYTES, MAX_LOOK_PIXELS)
+}
+
+fn analyze_bytes_within(bytes: &[u8], max_bytes: usize, max_pixels: u64) -> Result<Stats, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "picture is {:.1} MB — larger than the {} MB the app will read",
+            bytes.len() as f64 / 1_048_576.0,
+            max_bytes / 1_048_576
+        ));
+    }
+    // Read the header first: the pixel count is known before the bitmap is
+    // allocated, so an oversized image is rejected without decoding it.
+    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| format!("picture: {e}"))?
+        .into_dimensions()
+        .map_err(|e| format!("picture: {e}"))?;
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > max_pixels {
+        return Err(format!(
+            "picture is {w}x{h} ({:.0} MP) — larger than the {:.0} MP the app will read",
+            pixels as f64 / 1_000_000.0,
+            max_pixels as f64 / 1_000_000.0
+        ));
+    }
     let img = image::load_from_memory(bytes).map_err(|e| format!("picture: {e}"))?;
     Ok(analyze(&img))
 }
@@ -174,9 +206,17 @@ pub fn look_dirs() -> Vec<std::path::PathBuf> {
 /// Every reference picture the app can see, sorted.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn all_pictures() -> Vec<String> {
+    // `looks` and `<exe>/looks` are the same folder when the app runs from its
+    // own directory, so dedupe by canonical path instead of by the string.
+    let mut seen: std::collections::BTreeSet<std::path::PathBuf> = std::collections::BTreeSet::new();
     let mut out: Vec<String> = Vec::new();
     for dir in look_dirs() {
-        out.extend(list_pictures(dir.to_str().unwrap_or("looks")));
+        for path in list_pictures(dir.to_str().unwrap_or("looks")) {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| std::path::PathBuf::from(&path));
+            if seen.insert(key) {
+                out.push(path);
+            }
+        }
     }
     out.sort();
     out
@@ -377,6 +417,25 @@ mod tests {
         assert!(got.aperture > 12, "{:?}", got);
         let (r, b) = estimate_gains(&bright);
         assert!(r > 32 && b < 32, "warm picture should raise R and lower B ({r},{b})");
+    }
+
+    #[test]
+    fn oversized_and_oversized_pixel_pictures_are_refused_before_decoding() {
+        let big = vec![0u8; 2048];
+        let err = analyze_bytes_within(&big, 1024, u64::MAX).expect_err("byte limit");
+        assert!(err.contains("larger than"), "{err}");
+
+        // A real, tiny picture still decodes when the limits allow it…
+        let img = image::RgbImage::from_fn(8, 8, |_, _| image::Rgb([200, 100, 50]));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("encode png");
+        let bytes = png.into_inner();
+        assert!(analyze_bytes_within(&bytes, 1_000_000, 1_000_000).is_ok());
+        // …but a pixel-count limit rejects it from the header alone.
+        let err = analyze_bytes_within(&bytes, 1_000_000, 10).expect_err("pixel limit");
+        assert!(err.contains("MP"), "{err}");
     }
 
     #[test]

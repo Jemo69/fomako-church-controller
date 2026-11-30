@@ -70,12 +70,12 @@ private fun adjustColor(r: Float, g: Float, b: Float, bright: Int, contrast: Int
 @Composable
 fun PictureScreen(state: ControllerState) {
     Text(
-        text = "Picture Edit — preview, then Apply to Camera",
+        text = "Picture Edit — copy a photo's look, then fine-tune",
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.SemiBold,
     )
     Text(
-        text = "Tune the look like a photo editor. Apply sends Brightness/Contrast/Saturation/Sharpness (VISCA A1/A2/49/42).",
+        text = "Copy a picture's style applies a photo's brightness, contrast, colour and sharpness to the camera. The sliders below fine-tune it, and Apply sends Brightness/Contrast/Saturation/Sharpness (VISCA A1/A2/49/42).",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -241,6 +241,25 @@ private object LookCardState {
     }
 }
 
+/**
+ * Decode the picked photo at a size the analysis can use. Bounds are read
+ * first and `inSampleSize` set, so a 50 MP phone photo never becomes a
+ * full-resolution Bitmap in memory.
+ */
+private fun decodeLookBitmap(context: Context, uri: Uri): Bitmap? {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    var sample = 1
+    while (longest / (sample * 2) >= LOOK_MAX_SIDE) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        ?: return null
+    return downscaleLook(decoded)
+}
+
 /** The photo picker's own display name; content URIs have no useful file name. */
 private fun lookDisplayName(context: Context, uri: Uri): String {
     var name = ""
@@ -265,10 +284,7 @@ private fun CopyStyleCard(state: ControllerState) {
         scope.launch {
             val measured = withContext(Dispatchers.IO) {
                 runCatching {
-                    val loaded = context.contentResolver.openInputStream(uri)
-                        ?.use { BitmapFactory.decodeStream(it) }
-                        ?: return@runCatching null
-                    val small = downscaleLook(loaded)
+                    val small = decodeLookBitmap(context, uri) ?: return@runCatching null
                     val pixels = IntArray(small.width * small.height)
                     small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
                     small to analyzeLook(pixels, small.width, small.height)
@@ -281,7 +297,7 @@ private fun CopyStyleCard(state: ControllerState) {
             LookCardState.bitmap = measured.first
             LookCardState.stats = measured.second
             LookCardState.label = label
-            LookCardState.status = "Reference — ${describeLook(measured.second)}"
+            LookCardState.status = "$label — ${describeLook(measured.second)}"
         }
     }
 
@@ -293,7 +309,7 @@ private fun CopyStyleCard(state: ControllerState) {
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            SectionHeading("Copy a picture's style (AI look)")
+            SectionHeading("Copy a picture's style (photo look)")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

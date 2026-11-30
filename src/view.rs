@@ -813,7 +813,7 @@ fn look_shortcut(s: &App, t: rune::tok::Theme, dark: bool, bh: f32) -> El {
         .child(text(line).grow(1.0).min_w(180.0).wrap().font(type_::LABEL).color(t.text_secondary))
 }
 
-/// "Match a picture": a reference image drives image settings only
+/// "Copy a picture's style": a reference image drives image settings only
 /// (brightness/contrast/saturation/sharpness, optional R/B gain). No PTZ.
 fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     let bh = if touch { 42.0 } else { 30.0 };

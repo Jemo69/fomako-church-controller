@@ -1016,9 +1016,15 @@ pub fn start_look_match(app: &mut App) {
     if !live {
         app.look_steps_left = 0;
         app.look_status = format!("Applied the reference's own values ({})", what);
+        let next = if cfg!(target_arch = "wasm32") {
+            "the browser applies it once — it has no live frame to measure"
+        } else {
+            "start the preview, then press Copy style again to refine"
+        };
         app.set_status(format!(
-            "Copy style: applied {} without a live preview — start the preview to fine-tune{}",
+            "Copy style: applied {} — {}{}",
             app.look_label,
+            next,
             if app.look_color {
                 " (WB is now Manual)"
             } else {
@@ -1083,7 +1089,10 @@ pub fn load_look_file(app: &mut App, path: &str) {
     } else if path.starts_with('/') {
         format!("{base}{path}")
     } else {
-        format!("{base}/looks/{}", path.trim_start_matches("looks/"))
+        format!(
+            "{base}/looks/{}",
+            encode_segment(path.trim_start_matches("looks/"))
+        )
     };
     app.set_status(format!("Copy style: loading {label}…"));
     wasm_bindgen_futures::spawn_local(async move {
@@ -1107,6 +1116,22 @@ fn push_look_event(
     if let Some(w) = wake {
         w();
     }
+}
+
+/// Percent-encode one URL path segment: a picture called `Sunday #1.jpg` must
+/// survive the trip to the relay intact.
+#[cfg(target_arch = "wasm32")]
+fn encode_segment(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        let keep = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The relay that serves this page, or "" for same-origin (the normal case).
@@ -1209,8 +1234,8 @@ pub fn poll_look(app: &mut App, clock: f64) -> bool {
         return changed;
     }
     if app.look_auto {
-        app.look_next_at = clock + 2.5;
         if !look_is_live(app) {
+            app.look_next_at = clock + 1.0;
             let msg = "Auto match: waiting for a live frame".to_string();
             if app.look_status != msg {
                 app.look_status = msg;
@@ -1218,11 +1243,29 @@ pub fn poll_look(app: &mut App, clock: f64) -> bool {
             }
             return changed;
         }
+        // No new frame since the last nudge: the stream stalled, so repeating
+        // the same measurement would just walk the picture into a rail.
+        if app.look_seq <= app.look_step_seq {
+            app.look_next_at = clock + 1.0;
+            let msg = "Auto match: waiting for a new frame".to_string();
+            if app.look_status != msg {
+                app.look_status = msg;
+                changed = true;
+            }
+            return changed;
+        }
+        app.look_next_at = clock + 2.5;
         match_look(app);
         app.look_step_seq = app.look_seq;
         return true;
     }
     if app.look_steps_left == 0 {
+        return changed;
+    }
+    // The estimate was just sent; give the camera a beat to render it before
+    // the first measurement, exactly like the gap between the later steps.
+    if app.look_steps_left == LOOK_MATCH_STEPS && app.look_next_at <= 0.0 {
+        app.look_next_at = clock + LOOK_STEP_SECS;
         return changed;
     }
     if !look_is_live(app) {
@@ -1509,15 +1552,18 @@ mod tests {
         assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
         // The frame we already had is older than the estimate, so nothing runs
         // until a newer frame arrives…
-        assert!(!super::poll_look(&mut app, 10.0), "no step on the stale frame");
-        assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
-        // …and then only one step per interval.
         app.look_seq = 2;
-        assert!(super::poll_look(&mut app, 10.0));
+        assert!(!super::poll_look(&mut app, 10.0), "the first tick only arms the settle delay");
+        assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
+        // …and then one step per settle interval.
+        assert!(super::poll_look(&mut app, 10.0 + super::LOOK_STEP_SECS));
         let after_first = app.look_steps_left;
         assert_eq!(after_first, super::LOOK_MATCH_STEPS - 1);
         app.look_seq = 3;
-        assert!(!super::poll_look(&mut app, 10.1), "second step waits for its interval");
+        assert!(
+            !super::poll_look(&mut app, 10.1 + super::LOOK_STEP_SECS),
+            "the second step waits for its interval"
+        );
         // A step only spends when there is a fresh frame to measure.
         app.look_live = None;
         app.look_seq = 9;
@@ -1546,20 +1592,57 @@ mod tests {
         assert!(app.look_status.contains("waiting for the preview"), "{}", app.look_status);
     }
 
+    /// Drive the loop with a new frame and a settled interval until it finishes.
+    fn run_copy_style(app: &mut crate::model::App) -> f64 {
+        let mut clock = 10.0;
+        let mut seq = app.look_seq + 1;
+        for _ in 0..40 {
+            if app.look_steps_left == 0 {
+                break;
+            }
+            app.look_seq = seq;
+            super::poll_look(app, clock);
+            clock += super::LOOK_STEP_SECS + 0.01;
+            seq += 1;
+        }
+        clock
+    }
+
     #[test]
     fn copy_style_finishes_and_reports_one_status_line() {
         let mut app = app_with_reference();
         app.look_live = app.look_target;
         app.look_seq = 1;
         super::start_look_match(&mut app);
-        let mut clock = 10.0;
-        for seq in 2..(super::LOOK_MATCH_STEPS as u64 + 2) {
-            app.look_seq = seq;
-            super::poll_look(&mut app, clock);
-            clock += super::LOOK_STEP_SECS + 0.01;
-        }
+        run_copy_style(&mut app);
         assert_eq!(app.look_steps_left, 0);
         assert!(app.status.starts_with("Copy style finished"), "{}", app.status);
+    }
+
+    #[test]
+    fn auto_match_does_not_repeat_an_unchanged_measurement() {
+        let mut app = app_with_reference();
+        app.look_live = Some(crate::look::Stats { luma: 0.02, ..app.look_target.unwrap() });
+        app.look_seq = 7;
+        app.look_color = false;
+        super::toggle_look_auto(&mut app);
+        // Pretend the last nudge already used frame 7, so the next poll has
+        // nothing new to measure.
+        app.look_step_seq = app.look_seq;
+        let before = (app.brightness, app.contrast, app.saturation, app.aperture);
+        // Frames stopped, so Auto match must not keep nudging the same reading.
+        for i in 0..10 {
+            super::poll_look(&mut app, 10.0 + i as f64 * 3.0);
+        }
+        assert_eq!(
+            (app.brightness, app.contrast, app.saturation, app.aperture),
+            before,
+            "no change without a new frame"
+        );
+        assert!(app.look_status.contains("new frame"), "{}", app.look_status);
+        // A fresh frame lets it nudge again.
+        app.look_seq = 8;
+        assert!(super::poll_look(&mut app, 100.0));
     }
 
     #[test]
@@ -1586,14 +1669,16 @@ mod tests {
         let expected = crate::look::estimate(&target);
         super::start_look_match(&mut app);
         assert_eq!(app.brightness, expected.brightness, "the estimate lands first");
-        let mut clock = 10.0;
-        for seq in 2..(super::LOOK_MATCH_STEPS as u64 + 2) {
-            app.look_seq = seq;
-            super::poll_look(&mut app, clock);
-            clock += super::LOOK_STEP_SECS + 0.01;
-        }
-        // Whatever the reference, the loop moved brightness/contrast by whole
-        // steps toward it and never past the camera's range.
+        run_copy_style(&mut app);
+        // The loop must have walked past the one-shot estimate toward the
+        // brighter reference, and stayed inside the camera's range.
+        assert!(
+            app.brightness > expected.brightness,
+            "walked {} -> {} (estimate {})",
+            expected.brightness,
+            app.brightness,
+            expected.brightness
+        );
         assert!(app.brightness <= 14 && app.contrast <= 14);
         assert_eq!(app.look_steps_left, 0);
     }

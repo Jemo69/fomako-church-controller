@@ -562,7 +562,10 @@ impl App {
         // picture stays, so Copy style can carry a look across cameras.
         self.look_live = None;
         self.look_step_seq = self.look_seq;
-        self.look_steps_left = 0;
+        if self.look_steps_left > 0 {
+            self.look_steps_left = 0;
+            self.look_status = "Copy style stopped — press Copy style again".to_string();
+        }
         self.track_on = false;
         self.track_status = if self.follow_on && self.selected == self.follow_follower {
             "Off — driven by cross-camera follow".to_string()

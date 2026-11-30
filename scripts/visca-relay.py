@@ -146,7 +146,8 @@ class Handler(BaseHTTPRequestHandler):
         # static files for the phone web UI
         web = self.server.web_dir
         path = urllib.parse.unquote(url.path)
-        if ".." in path:
+        # Reject traversal segments, not the substring: "a..b.png" is a fine name.
+        if any(seg == ".." for seg in path.split("/")):
             return self._json({"error": "not found"}, 404)
         if web and (path in ("/", "/index.html")):
             idx = web / "index.html"
