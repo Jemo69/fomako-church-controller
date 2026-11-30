@@ -55,12 +55,16 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("[%s] %s\n" % (time.strftime("%H:%M:%S"), msg))
         sys.stderr.flush()
 
-    def _json(self, obj, code=200):
+    def _json(self, obj, code=200, cors=False):
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
+        if cors:
+            # Reference pictures are read-only and public on the LAN; a page
+            # served from another origin (or file://) may still want them.
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -75,6 +79,15 @@ class Handler(BaseHTTPRequestHandler):
             if not valid_prefix(prefix):
                 return self._json({"error": "subnet like 192.168.1"}, 400)
             return self._json({"found": scan_subnet(prefix)})
+        if url.path == "/api/looks":
+            # Reference pictures for "Copy a picture's style" in the browser build.
+            web = self.server.web_dir
+            names = []
+            if web and (web / "looks").is_dir():
+                for p in sorted((web / "looks").iterdir()):
+                    if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"):
+                        names.append(p.name)
+            return self._json(names, cors=True)
         if url.path == "/api/snapshot":
             q = urllib.parse.parse_qs(url.query)
             ip = (q.get("ip", [""])[0] or "").strip()
@@ -132,20 +145,32 @@ class Handler(BaseHTTPRequestHandler):
             return
         # static files for the phone web UI
         web = self.server.web_dir
-        if web and (url.path in ("/", "/index.html")):
+        path = urllib.parse.unquote(url.path)
+        # Reject traversal segments, not the substring: "a..b.png" is a fine name.
+        if any(seg == ".." for seg in path.split("/")):
+            return self._json({"error": "not found"}, 404)
+        if web and (path in ("/", "/index.html")):
             idx = web / "index.html"
             if idx.exists():
                 return self._serve(idx)
-        if web and url.path.startswith("/") and ".." not in url.path:
-            f = web / url.path.lstrip("/")
+        if web and path.startswith("/"):
+            f = (web / path.lstrip("/")).resolve()
+            try:
+                f.relative_to(web.resolve())
+            except ValueError:
+                return self._json({"error": "not found"}, 404)
             if f.is_file():
-                return self._serve(f)
+                return self._serve(f, cors=path.startswith("/looks/"))
+        if path.startswith(("/looks/", "/api/")):
+            # A missing picture must be a 404, not an HTML/text page that the
+            # app later fails to decode as an image.
+            return self._json({"error": "not found"}, 404, cors=path.startswith("/looks/"))
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
         self.wfile.write(b"FoMaKo VISCA relay OK. Serve the web UI with --serve-web dist/web")
 
-    def _serve(self, f: Path):
+    def _serve(self, f: Path, cors: bool = False):
         data = f.read_bytes()
         ctype = "application/octet-stream"
         if f.suffix == ".html":
@@ -158,9 +183,17 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "text/css"
         elif f.suffix == ".png":
             ctype = "image/png"
+        elif f.suffix in (".jpg", ".jpeg"):
+            ctype = "image/jpeg"
+        elif f.suffix == ".webp":
+            ctype = "image/webp"
+        elif f.suffix == ".gif":
+            ctype = "image/gif"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        if cors:
+            self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(data)
 

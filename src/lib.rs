@@ -154,6 +154,7 @@ pub fn start() {
 fn setup(s: &mut App, waker: rune::Waker) {
     s.preview_cache = Some(rune::ImageCache::new(waker.clone()));
     s.preview_waker = Some(waker.clone());
+    s.look_waker = Some(waker.clone());
     s.follow_waker = Some(waker.clone());
     s.action_waker = Some(waker.clone());
     s.read_waker = Some(waker.clone());

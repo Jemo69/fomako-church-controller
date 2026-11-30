@@ -242,8 +242,20 @@ pub struct App {
     pub look_path: TextEdit,
     /// Pictures found in ./looks, shown as one-tap buttons.
     pub look_files: Vec<String>,
+    /// Browser: background picture/list fetches land here and are drained by
+    /// `actions::poll_look` (the desktop reads files directly).
+    #[cfg(target_arch = "wasm32")]
+    pub look_slot: Arc<Mutex<Vec<crate::look::LookFetch>>>,
+    #[cfg(target_arch = "wasm32")]
+    pub look_waker: Option<rune::Waker>,
     /// Continuously nudge the camera toward the reference look.
     pub look_auto: bool,
+    /// Remaining steps of a “Copy style” pass (0 = not running).
+    pub look_steps_left: u8,
+    /// Preview frame number `look_live` was measured from.
+    pub look_seq: u64,
+    /// Last frame a refine step already used, so a step never runs twice on one frame.
+    pub look_step_seq: u64,
     /// Also match colour with R/B gain (switches WB to Manual).
     pub look_color: bool,
     pub look_next_at: f64,
@@ -436,12 +448,19 @@ impl App {
             look_target: None,
             look_live: None,
             look_label: String::new(),
-            look_status: "Load a picture and the app tunes the camera to match it".to_string(),
+            look_status: "Load a picture and the app copies its look onto the live picture".to_string(),
             look_image: None,
             look_bytes: None,
             look_path: TextEdit::new(""),
             look_files: Vec::new(),
+            #[cfg(target_arch = "wasm32")]
+            look_slot: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(target_arch = "wasm32")]
+            look_waker: None,
             look_auto: false,
+            look_steps_left: 0,
+            look_seq: 0,
+            look_step_seq: 0,
             look_color: false,
             look_next_at: 0.0,
             scan_prefix: TextEdit::new(crate::discover::detect_prefix()),
@@ -506,7 +525,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            s.look_files = crate::look::list_pictures("looks");
+            s.look_files = crate::look::all_pictures();
         }
         if s.follow_ready {
             s.follow_status = format!(
@@ -536,6 +555,17 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.read_pending = true;
+        }
+        // The live look belonged to the previous camera's frames; the reference
+        // picture stays, so Copy style can carry a look across cameras.
+        self.look_live = None;
+        self.look_step_seq = self.look_seq;
+        if self.look_steps_left > 0 {
+            self.look_steps_left = 0;
+            self.look_status = "Copy style stopped — press Copy style again".to_string();
+        } else if let Some(stats) = self.look_target {
+            // The new camera's picture was never matched, so drop the old result.
+            self.look_status = format!("Reference — {}", crate::look::describe(&stats));
         }
         self.track_on = false;
         self.track_status = if self.follow_on && self.selected == self.follow_follower {
