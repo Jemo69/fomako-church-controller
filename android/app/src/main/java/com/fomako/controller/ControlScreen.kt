@@ -358,7 +358,7 @@ private fun CameraSwitcherRow(state: ControllerState) {
             FilterChip(
                 selected = on,
                 onClick = {
-                    state.selected = idx
+                    state.selectCamera(idx)
                     state.setStatusMsg("Selected ${cam.name}")
                 },
                 modifier = Modifier.semantics {

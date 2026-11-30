@@ -4,8 +4,10 @@
 mod actions;
 mod discover;
 mod follow;
+mod image_settings;
 mod look;
 mod model;
+mod presets;
 mod preview;
 mod store;
 mod update;
@@ -20,6 +22,7 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.preview_cache = Some(rune::ImageCache::new(waker.clone()));
     s.preview_waker = Some(waker.clone());
     s.follow_waker = Some(waker.clone());
+    s.read_waker = Some(waker.clone());
     s.update_waker = Some(waker);
 }
 
@@ -28,6 +31,7 @@ fn poll(s: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = s.scan_poll(tx);
     changed |= s.follow_poll();
     changed |= crate::preview::poll(s, clock, tx);
+    changed |= crate::actions::poll_read(s);
     changed |= crate::actions::poll_look(s, clock);
     changed |= crate::update::poll(s, clock, tx);
     changed

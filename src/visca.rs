@@ -305,6 +305,246 @@ pub fn menu_onoff(address: u8, on: bool) -> Vec<u8> {
     vec![addr_byte(address), 0x01, 0x04, 0x06, 0x06, if on { 0x02 } else { 0x03 }, 0xFF]
 }
 
+// ---------------------------------------------------------------- inquiries (§5.3)
+//
+// Every inquiry is `8x 09 04 pp FF`; the camera answers `y0 50 … FF` where
+// y = camera address + 8 (manual note under §5.3: 【y】=【x + 8】). A camera that
+// does not implement an inquiry simply stays silent — callers must treat a
+// missing reply as "unsupported", never as a fatal error.
+
+fn inquiry(address: u8, cmd: u8) -> Vec<u8> {
+    vec![addr_byte(address), 0x09, 0x04, cmd, 0xFF]
+}
+
+/// Exposure mode. Packet `8x 09 04 39 FF`; reply `y0 50 0m FF` where
+/// m = 00 full auto, 03 manual, 0A shutter priority, 0B iris priority, 0D bright.
+pub fn inq_ae_mode(address: u8) -> Vec<u8> {
+    inquiry(address, 0x39)
+}
+/// Shutter position. Packet `8x 09 04 4A FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_shutter(address: u8) -> Vec<u8> {
+    inquiry(address, 0x4A)
+}
+/// Iris position. Packet `8x 09 04 4B FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_iris(address: u8) -> Vec<u8> {
+    inquiry(address, 0x4B)
+}
+/// Gain limit. Packet `8x 09 04 2C FF`; reply `y0 50 0p FF` (p = gain position).
+pub fn inq_gain_limit(address: u8) -> Vec<u8> {
+    inquiry(address, 0x2C)
+}
+/// Bright position. Packet `8x 09 04 4D FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_bright(address: u8) -> Vec<u8> {
+    inquiry(address, 0x4D)
+}
+/// Exposure compensation mode. Packet `8x 09 04 3E FF`; reply `y0 50 02 FF` on,
+/// `y0 50 03 FF` off.
+pub fn inq_expcomp_mode(address: u8) -> Vec<u8> {
+    inquiry(address, 0x3E)
+}
+/// Exposure compensation level. Packet `8x 09 04 4E FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_expcomp_level(address: u8) -> Vec<u8> {
+    inquiry(address, 0x4E)
+}
+/// Backlight compensation. Packet `8x 09 04 33 FF`; reply `y0 50 02 FF` on,
+/// `y0 50 03 FF` off.
+pub fn inq_backlight(address: u8) -> Vec<u8> {
+    inquiry(address, 0x33)
+}
+/// WDR strength. Packet `8x 09 04 51 FF`; reply `y0 50 0p FF`.
+pub fn inq_wdr(address: u8) -> Vec<u8> {
+    inquiry(address, 0x51)
+}
+/// 2D noise reduction level. Packet `8x 09 04 53 FF`; reply `y0 50 0p FF`.
+pub fn inq_nr2d(address: u8) -> Vec<u8> {
+    inquiry(address, 0x53)
+}
+/// 3D noise reduction level. Packet `8x 09 04 54 FF`; reply `y0 50 0p FF`.
+pub fn inq_nr3d(address: u8) -> Vec<u8> {
+    inquiry(address, 0x54)
+}
+/// Flicker reduction. Packet `8x 09 04 55 FF` (§5.3; the *set* command uses 23);
+/// reply `y0 50 0p FF` with p = 0 off, 1 50 Hz, 2 60 Hz.
+pub fn inq_flicker(address: u8) -> Vec<u8> {
+    inquiry(address, 0x55)
+}
+/// Gamma. Packet `8x 09 04 5B FF`; reply `y0 50 0p FF`.
+pub fn inq_gamma(address: u8) -> Vec<u8> {
+    inquiry(address, 0x5B)
+}
+/// Low-light mode. Packet `8x 09 04 2D FF`; reply `y0 50 00 FF` off, `y0 50 01 FF` on.
+pub fn inq_lowlight(address: u8) -> Vec<u8> {
+    inquiry(address, 0x2D)
+}
+/// Aperture / sharpness. Packet `8x 09 04 42 FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_aperture(address: u8) -> Vec<u8> {
+    inquiry(address, 0x42)
+}
+/// Brightness. Packet `8x 09 04 A1 FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_brightness(address: u8) -> Vec<u8> {
+    inquiry(address, 0xA1)
+}
+/// Contrast. Packet `8x 09 04 A2 FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_contrast(address: u8) -> Vec<u8> {
+    inquiry(address, 0xA2)
+}
+/// Colour saturation. Packet `8x 09 04 49 FF`; reply `y0 50 00 00 00 0p FF`.
+pub fn inq_saturation(address: u8) -> Vec<u8> {
+    inquiry(address, 0x49)
+}
+/// White-balance mode. Packet `8x 09 04 35 FF`; reply `y0 50 pq FF` with the
+/// same pq codes the WB set command takes (00 auto … 0B 7000K).
+pub fn inq_wb_mode(address: u8) -> Vec<u8> {
+    inquiry(address, 0x35)
+}
+/// Red gain. Packet `8x 09 04 43 FF`; reply `y0 50 00 00 0p 0q FF` (some
+/// firmware answers the shorter `y0 50 0p FF` form with one byte).
+pub fn inq_rgain(address: u8) -> Vec<u8> {
+    inquiry(address, 0x43)
+}
+/// Blue gain. Packet `8x 09 04 44 FF`; reply `y0 50 00 00 0p 0q FF`.
+pub fn inq_bgain(address: u8) -> Vec<u8> {
+    inquiry(address, 0x44)
+}
+/// Image flip. Packet `8x 09 04 A4 FF`; reply `y0 50 0p FF` with p = 0 off,
+/// 1 horizontal, 2 vertical, 3 horizontal + vertical.
+pub fn inq_flip(address: u8) -> Vec<u8> {
+    inquiry(address, 0xA4)
+}
+/// Picture effect / black-and-white. Packet `8x 09 04 63 FF`; reply
+/// `y0 50 00 FF` colour, `y0 50 04 FF` B&W.
+pub fn inq_bw(address: u8) -> Vec<u8> {
+    inquiry(address, 0x63)
+}
+
+/// Strip an optional 8-byte Sony VISCA-over-IP header from a reply.
+pub fn reply_body(reply: &[u8]) -> &[u8] {
+    if reply.len() >= 8 && reply[..2] == [0x01, 0x00] {
+        &reply[8..]
+    } else {
+        reply
+    }
+}
+
+/// Validate the `y0 50 … FF` inquiry envelope and return the data bytes
+/// between the completion byte and the terminator.
+pub fn reply_data(reply: &[u8]) -> Option<&[u8]> {
+    let body = reply_body(reply);
+    let ok = body.len() >= 3
+        && body[0] >= 0x90
+        && body[0] & 0x0F == 0
+        && body[1] == 0x50
+        && body[body.len() - 1] == 0xFF;
+    ok.then(|| &body[2..body.len() - 1])
+}
+
+/// `y0 50 0p FF` — one-nibble value.
+pub fn parse_inq_level(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    (data.len() == 1 && data[0] & 0xF0 == 0).then_some(data[0] & 0x0F)
+}
+
+/// `y0 50 00 00 00 0p FF` — the value is the last nibble before `FF`
+/// (colour saturation, and the WDR/NR variants that pad to four bytes).
+pub fn parse_inq_tail(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    (!data.is_empty() && data.iter().all(|b| b & 0xF0 == 0))
+        .then(|| data[data.len() - 1] & 0x0F)
+}
+
+/// `y0 50 00 00 0p 0q FF` — two-byte direct value encoded as four nibbles.
+pub fn parse_inq_word(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    (data.len() == 4 && data.iter().all(|b| b & 0xF0 == 0))
+        .then(|| ((data[2] & 0x0F) << 4) | (data[3] & 0x0F))
+}
+
+/// `y0 50 pq FF` — plain byte value (exposure mode, white-balance mode).
+pub fn parse_inq_byte(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    (data.len() == 1).then_some(data[0])
+}
+
+/// `y0 50 02 FF` on / `y0 50 03 FF` off.
+pub fn parse_inq_onoff(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    if data.len() != 1 {
+        return None;
+    }
+    match data[0] {
+        0x02 => Some(1),
+        0x03 => Some(0),
+        _ => None,
+    }
+}
+
+/// `y0 50 01 FF` on / `y0 50 00 FF` off (low-light).
+pub fn parse_inq_switch(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    if data.len() != 1 {
+        return None;
+    }
+    match data[0] {
+        0x01 => Some(1),
+        0x00 => Some(0),
+        _ => None,
+    }
+}
+
+/// `y0 50 04 FF` B&W / `y0 50 00 FF` colour (picture effect).
+pub fn parse_inq_bw(reply: &[u8]) -> Option<u8> {
+    let data = reply_data(reply)?;
+    if data.len() != 1 {
+        return None;
+    }
+    match data[0] {
+        0x04 => Some(1),
+        0x00 => Some(0),
+        _ => None,
+    }
+}
+
+/// Red gain answers both the normal `y0 50 00 00 0p 0q FF` form and the short
+/// `y0 50 0p FF` form the manual's §5.3 table prints.
+pub fn parse_inq_gain(reply: &[u8]) -> Option<u8> {
+    parse_inq_word(reply).or_else(|| parse_inq_byte(reply))
+}
+
+/// One inquiry the app reads from the Image page: name, packet builder and
+/// reply parser. Parsers return the raw protocol value (see each builder above).
+#[derive(Clone, Copy)]
+pub struct InquirySpec {
+    pub name: &'static str,
+    pub command: fn(u8) -> Vec<u8>,
+    pub parse: fn(&[u8]) -> Option<u8>,
+}
+
+pub const IMAGE_INQUIRIES: &[InquirySpec] = &[
+    InquirySpec { name: "exposure mode", command: inq_ae_mode, parse: parse_inq_byte },
+    InquirySpec { name: "shutter", command: inq_shutter, parse: parse_inq_word },
+    InquirySpec { name: "iris", command: inq_iris, parse: parse_inq_word },
+    InquirySpec { name: "gain limit", command: inq_gain_limit, parse: parse_inq_tail },
+    InquirySpec { name: "bright level", command: inq_bright, parse: parse_inq_word },
+    InquirySpec { name: "expcomp on/off", command: inq_expcomp_mode, parse: parse_inq_onoff },
+    InquirySpec { name: "expcomp level", command: inq_expcomp_level, parse: parse_inq_word },
+    InquirySpec { name: "backlight", command: inq_backlight, parse: parse_inq_onoff },
+    InquirySpec { name: "WDR", command: inq_wdr, parse: parse_inq_tail },
+    InquirySpec { name: "NR 2D", command: inq_nr2d, parse: parse_inq_tail },
+    InquirySpec { name: "NR 3D", command: inq_nr3d, parse: parse_inq_tail },
+    InquirySpec { name: "flicker", command: inq_flicker, parse: parse_inq_tail },
+    InquirySpec { name: "gamma", command: inq_gamma, parse: parse_inq_tail },
+    InquirySpec { name: "low-light", command: inq_lowlight, parse: parse_inq_switch },
+    InquirySpec { name: "aperture", command: inq_aperture, parse: parse_inq_word },
+    InquirySpec { name: "brightness", command: inq_brightness, parse: parse_inq_word },
+    InquirySpec { name: "contrast", command: inq_contrast, parse: parse_inq_word },
+    InquirySpec { name: "saturation", command: inq_saturation, parse: parse_inq_tail },
+    InquirySpec { name: "WB mode", command: inq_wb_mode, parse: parse_inq_byte },
+    InquirySpec { name: "R gain", command: inq_rgain, parse: parse_inq_gain },
+    InquirySpec { name: "B gain", command: inq_bgain, parse: parse_inq_gain },
+    InquirySpec { name: "flip", command: inq_flip, parse: parse_inq_tail },
+    InquirySpec { name: "B/W", command: inq_bw, parse: parse_inq_bw },
+];
+
 pub fn named_command(op: &str, addr: u8, a: i32, b: i32, c: i32) -> Option<Vec<u8>> {
     let a_u8 = a.clamp(0, 255) as u8;
     let b_u8 = b.clamp(0, 255) as u8;
@@ -596,13 +836,48 @@ pub fn send_ack(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -> Resu
 
 /// Send an inquiry and return its first position/completion reply payload.
 pub fn query_blocking(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -> Result<Vec<u8>, String> {
+    query_with(
+        ip,
+        port,
+        protocol,
+        payload,
+        Duration::from_millis(250),
+        6,
+        Duration::from_millis(700),
+    )
+}
+
+/// Tighter-budget inquiry used when reading a whole page of settings in a row.
+/// One unanswered inquiry costs milliseconds, so an offline camera fails fast
+/// and a firmware that rejects a command does not stall the read.
+pub fn query_quick(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -> Result<Vec<u8>, String> {
+    query_with(
+        ip,
+        port,
+        protocol,
+        payload,
+        Duration::from_millis(180),
+        2,
+        Duration::from_millis(400),
+    )
+}
+
+fn query_with(
+    ip: &str,
+    port: u16,
+    protocol: Protocol,
+    payload: &[u8],
+    udp_read: Duration,
+    udp_tries: usize,
+    tcp_budget: Duration,
+) -> Result<Vec<u8>, String> {
     match protocol {
         Protocol::SonyUdp => {
             let seq = SEQ.fetch_add(1, Ordering::SeqCst);
             let packet = sony_encapsulate(payload, seq);
             let local = if ip.contains(':') { "[::]:0" } else { "0.0.0.0:0" };
             let sock = UdpSocket::bind(local).map_err(|e| format!("udp bind: {e}"))?;
-            sock.set_read_timeout(Some(Duration::from_millis(250)))
+            sock.set_read_timeout(Some(udp_read))
                 .map_err(|e| format!("timeout: {e}"))?;
             sock.set_write_timeout(Some(Duration::from_millis(800)))
                 .map_err(|e| format!("timeout: {e}"))?;
@@ -610,7 +885,7 @@ pub fn query_blocking(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -
             sock.send_to(&packet, &target)
                 .map_err(|e| format!("send {}: {e}", target))?;
             let mut buf = [0u8; 128];
-            for _ in 0..6 {
+            for _ in 0..udp_tries {
                 match sock.recv_from(&mut buf) {
                     Ok((n, _)) => {
                         let reply = &buf[..n];
@@ -635,7 +910,7 @@ pub fn query_blocking(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -
                     Err(_) => break,
                 }
             }
-            Err("no reply (camera did not answer the position inquiry)".to_string())
+            Err("no reply".to_string())
         }
         Protocol::IpViscaTcp => {
             use std::io::{Read, Write};
@@ -656,7 +931,7 @@ pub fn query_blocking(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -
                 .map_err(|e| format!("write: {e}"))?;
             let mut pending = Vec::new();
             let mut buf = [0u8; 128];
-            let deadline = std::time::Instant::now() + Duration::from_millis(700);
+            let deadline = std::time::Instant::now() + tcp_budget;
             loop {
                 if std::time::Instant::now() > deadline {
                     break;
@@ -683,7 +958,7 @@ pub fn query_blocking(ip: &str, port: u16, protocol: Protocol, payload: &[u8]) -
                     Err(_) => break,
                 }
             }
-            Err("no reply (camera did not answer the position inquiry)".to_string())
+            Err("no reply".to_string())
         }
     }
 }
@@ -954,5 +1229,90 @@ mod tests {
             assert_eq!(named_command(op, 1, value, 0, 0), Some(expected), "{op}");
         }
         assert_eq!(named_command("not-a-command", 1, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn image_inquiry_packets_match_manual_section_5_3() {
+        let cases = [
+            (inq_ae_mode(1), 0x39),
+            (inq_shutter(1), 0x4A),
+            (inq_iris(1), 0x4B),
+            (inq_gain_limit(1), 0x2C),
+            (inq_bright(1), 0x4D),
+            (inq_expcomp_mode(1), 0x3E),
+            (inq_expcomp_level(1), 0x4E),
+            (inq_backlight(1), 0x33),
+            (inq_wdr(1), 0x51),
+            (inq_nr2d(1), 0x53),
+            (inq_nr3d(1), 0x54),
+            (inq_flicker(1), 0x55),
+            (inq_gamma(1), 0x5B),
+            (inq_lowlight(1), 0x2D),
+            (inq_aperture(1), 0x42),
+            (inq_brightness(1), 0xA1),
+            (inq_contrast(1), 0xA2),
+            (inq_saturation(1), 0x49),
+            (inq_wb_mode(1), 0x35),
+            (inq_rgain(1), 0x43),
+            (inq_bgain(1), 0x44),
+            (inq_flip(1), 0xA4),
+            (inq_bw(1), 0x63),
+        ];
+        assert_eq!(cases.len(), IMAGE_INQUIRIES.len());
+        for (packet, cmd) in cases {
+            assert_eq!(packet, vec![0x81, 0x09, 0x04, cmd, 0xFF]);
+        }
+        // Inquiries use the camera address in the header nibble.
+        assert_eq!(inq_ae_mode(3), vec![0x83, 0x09, 0x04, 0x39, 0xFF]);
+    }
+
+    #[test]
+    fn image_inquiry_replies_parse_back_for_every_setting() {
+        // Raw data bytes between `y0 50` and `FF`, plus the value the app expects.
+        let replies: &[(u8, &[u8])] = &[
+            (0x03, &[0x03]),                         // AE manual
+            (0x10, &[0x00, 0x00, 0x01, 0x00]),       // shutter
+            (0x08, &[0x00, 0x00, 0x00, 0x08]),       // iris
+            (0x0C, &[0x0C]),                         // gain limit
+            (0x14, &[0x00, 0x00, 0x01, 0x04]),       // bright
+            (0x01, &[0x02]),                         // expcomp on
+            (0x0A, &[0x00, 0x00, 0x00, 0x0A]),       // expcomp level
+            (0x00, &[0x03]),                         // backlight off
+            (0x05, &[0x05]),                         // WDR
+            (0x03, &[0x03]),                         // NR 2D
+            (0x06, &[0x06]),                         // NR 3D
+            (0x02, &[0x02]),                         // flicker 60 Hz
+            (0x02, &[0x02]),                         // gamma
+            (0x01, &[0x01]),                         // low-light on
+            (0x0F, &[0x00, 0x00, 0x00, 0x0F]),       // aperture
+            (0x0E, &[0x00, 0x00, 0x00, 0x0E]),       // brightness
+            (0x0B, &[0x00, 0x00, 0x00, 0x0B]),       // contrast
+            (0x0C, &[0x00, 0x00, 0x00, 0x0C]),       // saturation
+            (0x05, &[0x05]),                         // WB manual
+            (0x20, &[0x00, 0x00, 0x02, 0x00]),       // R gain
+            (0x21, &[0x00, 0x00, 0x02, 0x01]),       // B gain
+            (0x03, &[0x03]),                         // flip HV
+            (0x01, &[0x04]),                         // B&W
+        ];
+        assert_eq!(replies.len(), IMAGE_INQUIRIES.len());
+        for (spec, (expected, data)) in IMAGE_INQUIRIES.iter().zip(replies) {
+            let mut raw = vec![0x90, 0x50];
+            raw.extend_from_slice(data);
+            raw.push(0xFF);
+            assert_eq!((spec.parse)(&raw), Some(*expected), "{} raw", spec.name);
+            let framed = sony_encapsulate(&raw, 11);
+            assert_eq!((spec.parse)(&framed), Some(*expected), "{} framed", spec.name);
+        }
+        // The manual prints the short R-gain form on some firmware.
+        assert_eq!(parse_inq_gain(&[0x90, 0x50, 0x0B, 0xFF]), Some(0x0B));
+    }
+
+    #[test]
+    fn an_unanswered_or_malformed_inquiry_is_unsupported_not_an_error() {
+        assert_eq!(parse_inq_level(&[]), None);
+        assert_eq!(parse_inq_word(&[0x90, 0x41, 0xFF]), None);
+        assert_eq!(parse_inq_byte(&[0x90, 0x50, 0x00]), None);
+        assert_eq!(parse_inq_onoff(&[0x90, 0x50, 0x01, 0xFF]), None);
+        assert_eq!(reply_data(&[0xA0, 0x50, 0x03, 0xFF]), Some(&[0x03][..]));
     }
 }

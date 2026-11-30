@@ -7,7 +7,8 @@ use crate::discover::{self, ScanEvent, ScanHandle};
 use crate::follow;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::follow::{FollowEvent, FollowSpec};
-use crate::model::{App, ScanState};
+use crate::model::{App, CameraConfig, ImageSettings, ScanState};
+use crate::presets::{Preset, PresetCamera};
 #[cfg(target_arch = "wasm32")]
 use crate::model::ActionReply;
 use crate::visca::{self, PtDir};
@@ -293,6 +294,447 @@ pub fn apply_flip(app: &mut App) {
 pub fn apply_bw(app: &mut App) {
     let a = app.current().address;
     send(app, "B/W", visca::picture_bw(a, app.bw));
+}
+
+/// Every image payload in dependency order. A preset applies them through one
+/// worker so they cannot race each other over UDP/TCP.
+fn all_settings_payloads(app: &App) -> Vec<Vec<u8>> {
+    let a = app.current().address;
+    let mut out = vec![
+        visca::ae_mode(a, app.ae_byte()),
+        visca::shutter_direct(a, app.shutter),
+        visca::iris_direct(a, app.iris),
+        visca::gain_limit(a, app.gain_limit),
+        visca::bright_direct(a, app.bright_lvl),
+        visca::expcomp_onoff(a, app.expcomp_on),
+    ];
+    if app.expcomp_on {
+        out.push(visca::expcomp_direct(a, app.expcomp_lvl));
+    }
+    out.extend([
+        visca::backlight(a, app.backlight),
+        visca::wdr(a, app.wdr),
+        visca::nr2d(a, app.nr2d),
+        visca::nr3d(a, app.nr3d),
+        visca::flicker(a, app.flicker),
+        visca::gamma(a, app.gamma),
+        visca::lowlight(a, app.lowlight),
+        visca::aperture(a, app.aperture),
+        visca::brightness_direct(a, app.brightness),
+        visca::contrast_direct(a, app.contrast),
+        visca::saturation(a, app.saturation),
+        // WB mode before the gains so Manual is already active for them.
+        visca::wb_mode(a, app.wb_byte()),
+        visca::awb_sensitivity(a, app.awb_sens),
+        visca::rgain(a, app.r_gain),
+        visca::bgain(a, app.b_gain),
+        visca::flip(a, app.flip),
+        visca::picture_bw(a, app.bw),
+    ]);
+    out
+}
+
+/// Send a list of payloads in order from one worker. `send` spawns a thread per
+/// command, which is right for a single button press but wrong for a preset:
+/// dependent settings must arrive in order.
+fn send_sequence(app: &mut App, what: &str, payloads: Vec<Vec<u8>>) {
+    if app.follow_on && app.selected == app.follow_follower {
+        app.set_status("Follower is driven by cross-camera follow — stop following first.".into());
+        return;
+    }
+    let cam = app.current().clone();
+    let count = payloads.len();
+    if app.use_relay && !app.relay_url.text.trim().is_empty() {
+        let relay = app.relay_url.text.trim().to_string();
+        let (proto, port) = relay_proto(app);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ip = cam.ip.clone();
+            let label = what.to_string();
+            std::thread::spawn(move || {
+                for payload in payloads {
+                    if let Err(e) = discover::relay_post_visca(&relay, &ip, port, proto, &hex_str(&payload)) {
+                        eprintln!("[relay] {} -> {}: {}", label, ip, e);
+                    }
+                }
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (relay, proto, port, payloads);
+        }
+        app.set_status(format!(
+            "{} → {} ({} via relay): {} settings",
+            cam.name, what, cam.ip, count
+        ));
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (what, payloads, count);
+        app.set_status(format!(
+            "{}: browser can't open camera sockets — set a relay URL below",
+            cam.name
+        ));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let ip = cam.ip.clone();
+        let port = cam.protocol.port();
+        let proto = cam.protocol.to_protocol();
+        std::thread::spawn(move || {
+            for payload in payloads {
+                let _ = visca::send_only(&ip, port, proto, &payload);
+            }
+        });
+        app.set_status(format!(
+            "{} → {} ({}): {} settings",
+            cam.name, what, cam.ip, count
+        ));
+    }
+}
+
+/// Send the complete image-settings set to the selected camera.
+pub fn apply_all_settings(app: &mut App) {
+    let payloads = all_settings_payloads(app);
+    send_sequence(app, "Apply all image settings", payloads);
+}
+
+// ---------------------------------------------------------------- read settings (§5.3)
+
+/// A finished background read, handed back to the UI through `App::read_slot`.
+#[derive(Clone, Debug)]
+pub enum ReadEvent {
+    Done {
+        gen: u64,
+        camera_name: String,
+        camera_ip: String,
+        values: ImageSettings,
+        read: usize,
+        refused: Vec<String>,
+        offline: Option<String>,
+        /// true for the selected camera (apply to the page); false for a Test.
+        apply: bool,
+    },
+}
+
+struct ReadOutcome {
+    values: ImageSettings,
+    read: usize,
+    refused: Vec<String>,
+    offline: Option<String>,
+}
+
+/// Read every Image-page setting from one camera. `base` keeps the fields a
+/// firmware refuses, so an unsupported inquiry never clears a usable value.
+fn read_camera(cam: &CameraConfig, base: ImageSettings) -> ReadOutcome {
+    let port = cam.protocol.port();
+    let proto = cam.protocol.to_protocol();
+    // Probe with the position inquiry the follow loop already trusts: one
+    // round trip tells us "offline" before 23 inquiries each wait for silence.
+    if visca::query_quick(&cam.ip, port, proto, &visca::pan_tilt_pos_inq(cam.address)).is_err() {
+        return ReadOutcome {
+            values: base,
+            read: 0,
+            refused: Vec::new(),
+            offline: Some(format!(
+                "{} ({}) did not answer — check power, IP and the protocol choice (Test on Cameras).",
+                cam.name, cam.ip
+            )),
+        };
+    }
+    let mut values = base;
+    let mut read = 0;
+    let mut refused = Vec::new();
+    for (index, spec) in visca::IMAGE_INQUIRIES.iter().enumerate() {
+        match visca::query_quick(&cam.ip, port, proto, &(spec.command)(cam.address)) {
+            Ok(reply) => match (spec.parse)(&reply) {
+                Some(raw) if values.apply_read_value(index, raw) => read += 1,
+                _ => refused.push(spec.name.to_string()),
+            },
+            Err(_) => refused.push(spec.name.to_string()),
+        }
+    }
+    ReadOutcome {
+        values,
+        read,
+        refused,
+        offline: None,
+    }
+}
+
+fn read_summary(cam_name: &str, read: usize, refused: &[String]) -> String {
+    let mut msg = format!(
+        "Read {} setting{} from {}",
+        read,
+        if read == 1 { "" } else { "s" },
+        cam_name
+    );
+    if !refused.is_empty() {
+        msg.push_str(&format!(" — camera refused: {}", refused.join(", ")));
+    }
+    msg
+}
+
+/// Start a background read of the selected camera. The UI never waits on a
+/// socket: the result arrives through `read_slot` and `poll_read` applies it.
+pub fn read_settings(app: &mut App) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        app.image_read_status =
+            "Reading settings needs the desktop app (browsers cannot open camera sockets).".to_string();
+        app.set_status(app.image_read_status.clone());
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if app.read_busy {
+            app.set_status(format!("Already reading {} — one moment.", app.current().name));
+            return;
+        }
+        let cam = app.current().clone();
+        let base = ImageSettings::capture(app);
+        app.read_gen.fetch_add(1, Ordering::SeqCst);
+        let gen = app.read_gen.load(Ordering::SeqCst);
+        app.read_busy = true;
+        app.image_read_status = format!("Reading settings from {}…", cam.name);
+        app.set_status(format!("Reading settings from {} ({})…", cam.name, cam.ip));
+        let slot = app.read_slot.clone();
+        let wake = app.read_waker.clone();
+        std::thread::spawn(move || {
+            let outcome = read_camera(&cam, base);
+            if let Ok(mut events) = slot.lock() {
+                events.push(ReadEvent::Done {
+                    gen,
+                    camera_name: cam.name.clone(),
+                    camera_ip: cam.ip.clone(),
+                    values: outcome.values,
+                    read: outcome.read,
+                    refused: outcome.refused,
+                    offline: outcome.offline,
+                    apply: true,
+                });
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        });
+    }
+}
+
+/// Cameras page Test: send Stop, then read the picture, all in the background.
+pub fn test_camera(app: &mut App, index: usize) {
+    if app.follow_on && index == app.follow_follower {
+        app.set_status("Stop cross-camera follow before testing the follower.".into());
+        return;
+    }
+    if app.read_busy {
+        app.set_status(format!("Already reading {} — one moment.", app.current().name));
+        return;
+    }
+    let Some(cam) = app.cameras.get(index).cloned() else {
+        return;
+    };
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (cam, index);
+        app.set_status("Test needs the desktop app (browsers cannot open camera sockets).".into());
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let base = ImageSettings::capture(app);
+        let apply = index == app.selected;
+        app.read_gen.fetch_add(1, Ordering::SeqCst);
+        let gen = app.read_gen.load(Ordering::SeqCst);
+        app.read_busy = true;
+        app.set_status(format!(
+            "Testing {} ({}): Stop, then reading settings…",
+            cam.name, cam.ip
+        ));
+        let slot = app.read_slot.clone();
+        let wake = app.read_waker.clone();
+        std::thread::spawn(move || {
+            let stop = visca::pan_tilt_drive(cam.address, 8, 8, PtDir::Stop);
+            let _ = visca::send_blocking(
+                &cam.ip,
+                cam.protocol.port(),
+                cam.protocol.to_protocol(),
+                &stop,
+            );
+            let outcome = read_camera(&cam, base);
+            if let Ok(mut events) = slot.lock() {
+                events.push(ReadEvent::Done {
+                    gen,
+                    camera_name: cam.name.clone(),
+                    camera_ip: cam.ip.clone(),
+                    values: outcome.values,
+                    read: outcome.read,
+                    refused: outcome.refused,
+                    offline: outcome.offline,
+                    apply,
+                });
+            }
+            if let Some(w) = wake {
+                w();
+            }
+        });
+    }
+}
+
+/// Called from the app poll: start a pending read, then apply finished ones.
+pub fn poll_read(app: &mut App) -> bool {
+    let mut changed = false;
+    if app.read_pending && !app.read_busy {
+        app.read_pending = false;
+        read_settings(app);
+        changed = true;
+    }
+    let events = app
+        .read_slot
+        .lock()
+        .map(|mut slot| std::mem::take(&mut *slot))
+        .unwrap_or_default();
+    if events.is_empty() {
+        return changed;
+    }
+    let gen = app.read_gen.load(Ordering::SeqCst);
+    for event in events {
+        let ReadEvent::Done {
+            gen: event_gen,
+            camera_name,
+            camera_ip,
+            values,
+            read,
+            refused,
+            offline,
+            apply,
+        } = event;
+        // Clear the latch before the generation check so a stale event can
+        // never leave the button stuck on "Reading…".
+        app.read_busy = false;
+        if event_gen != gen {
+            continue;
+        }
+        if apply && camera_ip != app.current().ip {
+            // The operator switched cameras while the read was in flight.
+            app.read_pending = true;
+            changed = true;
+            continue;
+        }
+        let summary = match offline {
+            Some(error) => error,
+            None => {
+                let read_line = read_summary(&camera_name, read, &refused);
+                if apply {
+                    read_line
+                } else {
+                    format!("Test OK: {}", read_line)
+                }
+            }
+        };
+        if apply {
+            values.apply(app);
+            sync_picture_sliders(app);
+            app.image_read_status = summary.clone();
+        }
+        app.set_status(summary);
+        changed = true;
+    }
+    changed
+}
+
+// ---------------------------------------------------------------- saved image presets
+
+pub fn save_preset(app: &mut App) {
+    let typed = app.preset_name.text.trim().to_string();
+    let name = if typed.is_empty() {
+        format!("{} look {}", app.current().name, app.presets.len() + 1)
+    } else {
+        typed
+    };
+    let camera = if app.preset_all_cameras {
+        None
+    } else {
+        Some(PresetCamera {
+            name: app.current().name.clone(),
+            ip: app.current().ip.clone(),
+        })
+    };
+    app.presets
+        .push(Preset::new(name.clone(), camera, ImageSettings::capture(app)));
+    app.preset_name = rune::TextEdit::new("");
+    app.save_presets();
+    let count = app.presets.len();
+    app.preset_status = format!(
+        "Saved \"{}\" — {} preset{}",
+        name,
+        count,
+        if count == 1 { "" } else { "s" }
+    );
+    app.set_status(app.preset_status.clone());
+}
+
+pub fn apply_preset(app: &mut App, index: usize) {
+    let Some(preset) = app.presets.get(index).cloned() else {
+        app.preset_status = "That preset is gone — refresh the list".to_string();
+        return;
+    };
+    preset.settings.apply(app);
+    sync_picture_sliders(app);
+    apply_all_settings(app);
+    let msg = format!("Applied preset \"{}\" to {}", preset.name, app.current().name);
+    app.preset_status = msg.clone();
+    app.set_status(msg);
+}
+
+pub fn rename_preset(app: &mut App, index: usize) {
+    let name = app.preset_name.text.trim().to_string();
+    if name.is_empty() {
+        app.preset_status = "Type the new name in the preset name box first".to_string();
+        return;
+    }
+    match app.presets.get_mut(index) {
+        Some(preset) => preset.name = name.clone(),
+        None => {
+            app.preset_status = "That preset is gone — refresh the list".to_string();
+            return;
+        }
+    }
+    app.preset_name = rune::TextEdit::new("");
+    app.save_presets();
+    app.preset_status = format!("Renamed preset to \"{}\"", name);
+    app.set_status(app.preset_status.clone());
+}
+
+pub fn delete_preset(app: &mut App, index: usize) {
+    if index >= app.presets.len() {
+        return;
+    }
+    let removed = app.presets.remove(index);
+    app.save_presets();
+    app.preset_status = format!("Deleted preset \"{}\"", removed.name);
+    app.set_status(app.preset_status.clone());
+}
+
+/// Move a preset up (`delta < 0`) or down in the saved order.
+pub fn move_preset(app: &mut App, index: usize, delta: i32) {
+    // Move within the rows the card actually shows, so hidden presets from
+    // other cameras are never leapt over.
+    let visible = app.presets_for_selected();
+    let Some(position) = visible.iter().position(|i| *i == index) else {
+        return;
+    };
+    let target_position = position as i32 + delta;
+    if target_position < 0 || target_position as usize >= visible.len() {
+        return;
+    }
+    let target = visible[target_position as usize];
+    app.presets.swap(index, target);
+    app.save_presets();
+    let name = app.presets[target].name.clone();
+    app.preset_status = format!("Moved \"{}\" to position {}", name, target_position + 1);
+    app.set_status(app.preset_status.clone());
 }
 
 /// Start (or stop) a LAN scan for cameras.
