@@ -4,10 +4,8 @@
 //! optionally, the camera it belongs to. Nothing here touches pan/tilt; camera
 //! position presets stay on the camera itself.
 //!
-//! Path resolution lives in `config_dir()` only. It follows the same precedence
-//! the shared `store::config_dir()` will use (`FOMAKO_CONFIG_DIR`, then the OS
-//! config dir, then beside the executable / cwd), so unifying later is a
-//! one-line change.
+//! The file lives in the app's one config directory (`crate::store`), beside
+//! the cameras and follow offset, so an update never loses it.
 
 use std::path::{Path, PathBuf};
 
@@ -49,49 +47,8 @@ impl Preset {
     }
 }
 
-/// Keep preset path resolution in exactly one place until `src/store.rs` lands.
-fn config_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("FOMAKO_CONFIG_DIR") {
-        let dir = dir.trim();
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        if !appdata.trim().is_empty() {
-            return PathBuf::from(appdata).join("fomako-church-controller");
-        }
-    }
-    #[cfg(target_os = "macos")]
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("fomako-church-controller");
-        }
-    }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        if !xdg.trim().is_empty() {
-            return PathBuf::from(xdg).join("fomako-church-controller");
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        if !home.trim().is_empty() {
-            return PathBuf::from(home)
-                .join(".config")
-                .join("fomako-church-controller");
-        }
-    }
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
 pub fn presets_path() -> PathBuf {
-    config_dir().join("fomako-presets.json")
+    crate::store::config_dir().join("fomako-presets.json")
 }
 
 fn backup_path(path: &Path) -> PathBuf {
