@@ -171,17 +171,12 @@ pub fn look_dirs() -> Vec<std::path::PathBuf> {
     dirs
 }
 
-/// Every reference picture the app can see, deduplicated by full path.
+/// Every reference picture the app can see, sorted.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn all_pictures() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for dir in look_dirs() {
-        let dir = dir.to_str().unwrap_or("looks");
-        for path in list_pictures(dir) {
-            if !out.contains(&path) {
-                out.push(path);
-            }
-        }
+        out.extend(list_pictures(dir.to_str().unwrap_or("looks")));
     }
     out.sort();
     out

@@ -592,6 +592,9 @@ pub fn ensure_native(app: &mut App, clock: f64) {
     app.preview_error.clear();
     app.preview_image = None;
     app.preview_pending = None;
+    // No frames will arrive for the old target, so a live look is no longer live.
+    app.look_live = None;
+    app.look_steps_left = 0;
     match want {
         None => {
             app.preview_ip.clear();
@@ -921,9 +924,10 @@ fn poll_native(app: &mut App, clock: f64) -> bool {
         if gen == app.preview_gen.load(Ordering::SeqCst) {
             match update {
                 PreviewUpdate::Frame { seq, jpeg, .. } => {
-                    // "Match picture" needs live statistics from the same frames.
+                    // "Copy style" needs live statistics from the same frames.
                     if app.look_target.is_some() {
                         app.look_live = crate::look::analyze_bytes(&jpeg).ok();
+                        app.look_seq = seq;
                     }
                     let first = app.preview_image.is_none() && app.preview_pending.is_none();
                     app.preview_frames = seq;

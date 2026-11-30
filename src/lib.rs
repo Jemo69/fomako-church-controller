@@ -159,6 +159,8 @@ fn setup(s: &mut App, waker: rune::Waker) {
     s.action_waker = Some(waker.clone());
     s.read_waker = Some(waker.clone());
     s.update_waker = Some(waker);
+    // Now that a waker exists, ask the relay which reference pictures it has.
+    actions::refresh_look_files(s);
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -878,6 +878,9 @@ pub fn set_look_reference(app: &mut App, label: String, bytes: Vec<u8>) {
             app.look_label = label;
             app.look_auto = false;
             app.look_steps_left = 0;
+            app.look_next_at = 0.0;
+            // The current live frame predates this reference; ask for a fresh one.
+            app.look_step_seq = app.look_seq;
             app.look_status = format!("Reference — {}", crate::look::describe(&stats));
             app.set_status(format!("Copy style: picture loaded — {}", app.look_label.clone()));
         }
@@ -1007,11 +1010,14 @@ pub fn start_look_match(app: &mut App) {
     } else {
         parts.join(", ")
     };
-    if app.look_live.is_none() {
+    // Without a running preview there is nothing to measure, so the estimate is
+    // the whole job — same as the Android card.
+    let live = app.preview_on && app.look_live.is_some();
+    if !live {
         app.look_steps_left = 0;
         app.look_status = format!("Applied the reference's own values ({})", what);
         app.set_status(format!(
-            "Copy style: applied {} without a live frame — start the preview to fine-tune{}",
+            "Copy style: applied {} without a live preview — start the preview to fine-tune{}",
             app.look_label,
             if app.look_color {
                 " (WB is now Manual)"
@@ -1022,6 +1028,9 @@ pub fn start_look_match(app: &mut App) {
         return;
     }
     app.look_steps_left = LOOK_MATCH_STEPS;
+    // The estimate just changed the camera, so the frame we already have is
+    // stale: the first refine step must wait for a newer one.
+    app.look_step_seq = app.look_seq;
     app.look_next_at = 0.0;
     app.look_status = format!("Matching 0/{} … ({what})", LOOK_MATCH_STEPS);
     app.set_status(format!(
@@ -1068,10 +1077,13 @@ pub fn load_look_file(app: &mut App, path: &str) {
     let slot = app.look_slot.clone();
     let wake = app.look_waker.clone();
     let label = path.rsplit('/').next().unwrap_or(path).to_string();
-    let url = if path.starts_with("http://") || path.starts_with("https://") || path.starts_with('/') {
+    let base = looks_base(app);
+    let url = if path.starts_with("http://") || path.starts_with("https://") {
         path.to_string()
+    } else if path.starts_with('/') {
+        format!("{base}{path}")
     } else {
-        format!("/looks/{}", path.trim_start_matches("looks/"))
+        format!("{base}/looks/{}", path.trim_start_matches("looks/"))
     };
     app.set_status(format!("Copy style: loading {label}…"));
     wasm_bindgen_futures::spawn_local(async move {
@@ -1079,13 +1091,28 @@ pub fn load_look_file(app: &mut App, path: &str) {
             Ok(bytes) => crate::look::LookFetch::Loaded { label, bytes },
             Err(e) => crate::look::LookFetch::Failed(format!("{url}: {e}")),
         };
-        if let Ok(mut q) = slot.lock() {
-            q.push(ev);
-        }
-        if let Some(w) = wake {
-            w();
-        }
+        push_look_event(&slot, &wake, ev);
     });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn push_look_event(
+    slot: &Arc<Mutex<Vec<crate::look::LookFetch>>>,
+    wake: &Option<rune::Waker>,
+    ev: crate::look::LookFetch,
+) {
+    if let Ok(mut q) = slot.lock() {
+        q.push(ev);
+    }
+    if let Some(w) = wake {
+        w();
+    }
+}
+
+/// The relay that serves this page, or "" for same-origin (the normal case).
+#[cfg(target_arch = "wasm32")]
+fn looks_base(app: &App) -> String {
+    crate::discover::relay_base(&app.relay_url.text)
 }
 
 /// Desktop: rescan every `looks/` folder the app can see.
@@ -1113,21 +1140,17 @@ pub fn refresh_look_files(app: &mut App) {
 pub fn refresh_look_files(app: &mut App) {
     let slot = app.look_slot.clone();
     let wake = app.look_waker.clone();
+    let url = format!("{}/api/looks", looks_base(app));
     app.set_status("Copy style: looking for pictures on the relay…".into());
     wasm_bindgen_futures::spawn_local(async move {
-        let ev = match crate::discover::relay_get_text_async("/api/looks").await {
+        let ev = match crate::discover::relay_get_text_async(&url).await {
             Ok(body) => match serde_json::from_str::<Vec<String>>(&body) {
                 Ok(names) => crate::look::LookFetch::Listed(names),
                 Err(e) => crate::look::LookFetch::Failed(format!("looks list: {e}")),
             },
-            Err(e) => crate::look::LookFetch::Failed(format!("/api/looks: {e}")),
+            Err(e) => crate::look::LookFetch::Failed(format!("{url}: {e}")),
         };
-        if let Ok(mut q) = slot.lock() {
-            q.push(ev);
-        }
-        if let Some(w) = wake {
-            w();
-        }
+        push_look_event(&slot, &wake, ev);
     });
 }
 
@@ -1139,6 +1162,8 @@ pub fn clear_look(app: &mut App) {
     app.look_bytes = None;
     app.look_auto = false;
     app.look_steps_left = 0;
+    app.look_next_at = 0.0;
+    app.look_step_seq = app.look_seq;
     app.look_status = "Load a picture and the app copies its look onto the live picture".to_string();
     app.set_status("Copy style: reference cleared (camera unchanged)".into());
 }
@@ -1176,43 +1201,64 @@ fn drain_look_fetches(app: &mut App) -> bool {
 /// Called from the app poll: runs a “Copy style” pass, or keeps Auto match going.
 pub fn poll_look(app: &mut App, clock: f64) -> bool {
     #[cfg(target_arch = "wasm32")]
-    if drain_look_fetches(app) {
-        return true;
-    }
+    let mut changed = drain_look_fetches(app);
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut changed = false;
+
     if app.look_target.is_none() || clock < app.look_next_at {
-        return false;
+        return changed;
     }
     if app.look_auto {
         app.look_next_at = clock + 2.5;
-        if app.look_live.is_none() {
+        if !look_is_live(app) {
             let msg = "Auto match: waiting for a live frame".to_string();
             if app.look_status != msg {
                 app.look_status = msg;
-                return true;
+                changed = true;
             }
-            return false;
+            return changed;
         }
         match_look(app);
+        app.look_step_seq = app.look_seq;
         return true;
     }
     if app.look_steps_left == 0 {
-        return false;
+        return changed;
     }
-    // A step compares against a fresh frame, so wait for one instead of
-    // spending the budget on stale measurements.
-    if app.look_live.is_none() {
-        return false;
+    if !look_is_live(app) {
+        let msg = "Copy style: waiting for the preview to resume".to_string();
+        if app.look_status != msg {
+            app.look_status = msg;
+            changed = true;
+        }
+        return changed;
+    }
+    // A step compares against a frame newer than the last settings write, so a
+    // frozen or slow stream can never burn the budget on stale measurements.
+    if app.look_seq <= app.look_step_seq {
+        return changed;
     }
     match_look(app);
+    app.look_step_seq = app.look_seq;
     app.look_steps_left -= 1;
     if app.look_steps_left == 0 {
         let line = format!("Copy style finished — {}", app.look_status);
         app.set_status(line);
     } else {
-        app.look_status = format!("Matching {}/{} … {}", LOOK_MATCH_STEPS - app.look_steps_left, LOOK_MATCH_STEPS, app.look_status);
+        app.look_status = format!(
+            "Matching {}/{} … {}",
+            LOOK_MATCH_STEPS - app.look_steps_left,
+            LOOK_MATCH_STEPS,
+            app.look_status
+        );
         app.look_next_at = clock + LOOK_STEP_SECS;
     }
     true
+}
+
+/// Is there a preview that can actually deliver a fresh frame to measure?
+fn look_is_live(app: &App) -> bool {
+    app.preview_on && app.look_live.is_some()
 }
 
 // ---------------------------------------------------------------- cross-camera follow
@@ -1458,26 +1504,57 @@ mod tests {
     fn copy_style_with_a_live_frame_refines_in_paced_steps() {
         let mut app = app_with_reference();
         app.look_live = app.look_target;
+        app.look_seq = 1;
         super::start_look_match(&mut app);
         assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
-        // Poll twice on the same clock tick: only one step may run per interval.
+        // The frame we already had is older than the estimate, so nothing runs
+        // until a newer frame arrives…
+        assert!(!super::poll_look(&mut app, 10.0), "no step on the stale frame");
+        assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
+        // …and then only one step per interval.
+        app.look_seq = 2;
         assert!(super::poll_look(&mut app, 10.0));
         let after_first = app.look_steps_left;
         assert_eq!(after_first, super::LOOK_MATCH_STEPS - 1);
+        app.look_seq = 3;
         assert!(!super::poll_look(&mut app, 10.1), "second step waits for its interval");
         // A step only spends when there is a fresh frame to measure.
         app.look_live = None;
-        assert!(!super::poll_look(&mut app, 100.0));
+        app.look_seq = 9;
+        super::poll_look(&mut app, 100.0);
         assert_eq!(app.look_steps_left, after_first);
+    }
+
+    #[test]
+    fn copy_style_ignores_a_frozen_preview() {
+        let mut app = app_with_reference();
+        app.look_live = app.look_target;
+        app.look_seq = 5;
+        super::start_look_match(&mut app);
+        // Same frame forever: the budget must not be spent on one measurement.
+        let mut clock = 10.0;
+        for _ in 0..20 {
+            super::poll_look(&mut app, clock);
+            clock += 1.0;
+        }
+        assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
+        // Pausing the preview stops the loop outright (it only reports why).
+        app.look_seq = 6;
+        app.preview_on = false;
+        super::poll_look(&mut app, clock);
+        assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
+        assert!(app.look_status.contains("waiting for the preview"), "{}", app.look_status);
     }
 
     #[test]
     fn copy_style_finishes_and_reports_one_status_line() {
         let mut app = app_with_reference();
         app.look_live = app.look_target;
+        app.look_seq = 1;
         super::start_look_match(&mut app);
         let mut clock = 10.0;
-        for _ in 0..super::LOOK_MATCH_STEPS {
+        for seq in 2..(super::LOOK_MATCH_STEPS as u64 + 2) {
+            app.look_seq = seq;
             super::poll_look(&mut app, clock);
             clock += super::LOOK_STEP_SECS + 0.01;
         }
@@ -1492,5 +1569,32 @@ mod tests {
         app.look_live = None;
         super::start_look_match(&mut app);
         assert_eq!(app.wb_mode, 5, "colour copy owns white balance");
+        let target = app.look_target.expect("reference");
+        let (r, b) = crate::look::estimate_gains(&target);
+        assert_eq!((app.r_gain, app.b_gain), (r, b), "both gains are actually sent");
+    }
+
+    #[test]
+    fn copy_style_walks_toward_a_brighter_reference_frame_by_frame() {
+        let mut app = app_with_reference();
+        // Live picture is much darker than the reference, one nudge at a time.
+        app.look_live = Some(crate::look::Stats { luma: 0.02, ..app.look_target.unwrap() });
+        app.look_seq = 1;
+        app.brightness = 0;
+        app.contrast = 0;
+        let target = app.look_target.expect("reference");
+        let expected = crate::look::estimate(&target);
+        super::start_look_match(&mut app);
+        assert_eq!(app.brightness, expected.brightness, "the estimate lands first");
+        let mut clock = 10.0;
+        for seq in 2..(super::LOOK_MATCH_STEPS as u64 + 2) {
+            app.look_seq = seq;
+            super::poll_look(&mut app, clock);
+            clock += super::LOOK_STEP_SECS + 0.01;
+        }
+        // Whatever the reference, the loop moved brightness/contrast by whole
+        // steps toward it and never past the camera's range.
+        assert!(app.brightness <= 14 && app.contrast <= 14);
+        assert_eq!(app.look_steps_left, 0);
     }
 }

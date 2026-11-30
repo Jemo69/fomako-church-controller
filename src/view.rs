@@ -796,7 +796,11 @@ fn picture_page(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
 /// page people actually use, and says what it is doing right now.
 fn look_shortcut(s: &App, t: rune::tok::Theme, dark: bool, bh: f32) -> El {
     let line = match s.look_target {
-        Some(_) => format!("Picture style: {} — {}", s.look_label, s.look_status),
+        Some(_) => format!(
+            "Picture style: {} — {}",
+            s.look_label,
+            s.look_status.trim_start_matches("Reference — ")
+        ),
         None => "Picture style: load a photo and the app copies its brightness, contrast, colour and sharpness onto the live picture. Never moves the camera.".to_string(),
     };
     row().key("look-shortcut").w_full().gap(8.0).center_y().flex_wrap()
@@ -829,15 +833,25 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
         Some(st) => format!("Reference — {}", look::describe(&st)),
         None => "Choose a picture: the app reads its style and copies it onto the live picture.".to_string(),
     };
-    let live_line = match s.look_live {
-        Some(st) => format!("Live — {}", look::describe(&st)),
-        None => "Live look: waiting for the camera preview".to_string(),
+    let browser = cfg!(target_arch = "wasm32");
+    let live_line = if browser {
+        "Live look: the browser applies the photo's own values once — no frame measurement".to_string()
+    } else {
+        match s.look_live {
+            Some(st) => format!("Live — {}", look::describe(&st)),
+            None => "Live look: waiting for the camera preview".to_string(),
+        }
     };
     // Picture chooser: one-tap buttons for everything in the looks folders.
     let mut files = row().w_full().gap(6.0).center_y().flex_wrap()
         .child(text("Pictures:".to_owned()).font(type_::LABEL).color(t.text_secondary));
     if s.look_files.is_empty() {
-        files = files.child(text("none yet — drop images into the looks folder, then Refresh".to_owned())
+        let empty = if browser {
+            "none yet — copy images into the relay's looks folder, then Refresh"
+        } else {
+            "none yet — drop images into the looks folder, then Refresh"
+        };
+        files = files.child(text(empty.to_owned())
             .font(type_::LABEL).color(t.text_secondary));
     }
     for (i, path) in s.look_files.iter().take(8).enumerate() {
@@ -890,6 +904,17 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
             |s: &mut App| { s.look_color = true; s.set_status("Copy style: colour matching on — WB will go Manual".into()); },
         )
     };
+    let mut buttons = row().w_full().gap(8.0).center_y().flex_wrap()
+        .child(accent_btn_labeled(
+            "Copy style",
+            "Copy the reference picture's brightness, contrast, colour and sharpness onto the camera",
+            "look-match", dark, 120.0, bh,
+            actions::start_look_match,
+        ));
+    if !browser {
+        // The browser has no frame grabber, so continuous matching would be a lie.
+        buttons = buttons.child(auto);
+    }
     let mut card = col().key("look").w_full().gap(10.0).padding(12.0).radius(8.0)
         .fill(t.card).border(1.0, t.card_border)
         .child(section_title(t, "Copy a picture's style — image settings only (no pan/tilt)"))
@@ -901,49 +926,35 @@ fn look_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
                 .child(text(live_line).w_full().wrap().font(type_::LABEL).color(t.text_secondary))
                 .child(text(s.look_status.clone()).w_full().wrap().font(type_::LABEL).color(t.text_secondary))))
         .child(files)
-        .child(row().w_full().gap(8.0).center_y().flex_wrap()
-            .child(accent_btn_labeled(
-                "Copy style",
-                "Copy the reference picture's brightness, contrast, colour and sharpness onto the camera",
-                "look-match", dark, 120.0, bh,
-                actions::start_look_match,
-            ))
-            .child(auto)
+        .child(buttons
             .child(colour)
             .child(btn_labeled("Clear", "Forget the reference picture", "look-clear", t, 76.0, bh, actions::clear_look)));
-    if cfg!(not(target_arch = "wasm32")) {
-        card = card.child(row().w_full().gap(8.0).center_y().flex_wrap()
-            .child(text("or path:".to_owned()).font(type_::LABEL).color(t.text_secondary))
-            .child(text_input(&s.look_path, field_style()).single_line().key("look-path")
-                .grow(1.0).min_w(160.0).max_w(360.0)
-                .placeholder("/home/booth/match.jpg".to_owned(), t.text_secondary)
-                .on_edit(|s: &mut App| &mut s.look_path))
-            .child(btn_labeled("Load", "Load the picture at that path", "look-load", t, 72.0, bh, |s: &mut App| {
-                let path = s.look_path.text.trim().to_string();
-                if path.is_empty() {
-                    s.set_status("Copy style: type a path or use a picture button above".into());
-                    return;
-                }
-                actions::load_look_file(s, &path);
-            })));
+    // One row, two wordings: a path on disk, or a picture on the relay.
+    let (path_label, placeholder, empty_hint) = if browser {
+        ("or picture:", "looks/match.jpg", "Copy style: name a picture in the relay's looks folder")
     } else {
-        // Phones: pictures come from the relay that serves this page.
-        card = card.child(row().w_full().gap(8.0).center_y().flex_wrap()
-            .child(text("or picture:".to_owned()).font(type_::LABEL).color(t.text_secondary))
-            .child(text_input(&s.look_path, field_style()).single_line().key("look-path")
-                .grow(1.0).min_w(160.0).max_w(360.0)
-                .placeholder("looks/match.jpg".to_owned(), t.text_secondary)
-                .on_edit(|s: &mut App| &mut s.look_path))
-            .child(btn_labeled("Load", "Load that picture from the relay", "look-load", t, 72.0, bh, |s: &mut App| {
-                let path = s.look_path.text.trim().to_string();
-                if path.is_empty() {
-                    s.set_status("Copy style: name a picture in the relay's looks folder".into());
-                    return;
-                }
-                actions::load_look_file(s, &path);
-            })));
-    }
-    card.child(hint_card(t, "Copy style reads the photo and sets the camera's brightness, contrast, saturation and sharpness to match — plus white balance gains with Colour ON. It refines over eight measured steps in about six seconds; with the preview off it applies the photo's own values once. Nothing here pans, tilts or zooms."))
+        ("or path:", "/home/booth/match.jpg", "Copy style: type a path or use a picture button above")
+    };
+    card = card.child(row().w_full().gap(8.0).center_y().flex_wrap()
+        .child(text(path_label.to_owned()).font(type_::LABEL).color(t.text_secondary))
+        .child(text_input(&s.look_path, field_style()).single_line().key("look-path")
+            .grow(1.0).min_w(160.0).max_w(360.0)
+            .placeholder(placeholder.to_owned(), t.text_secondary)
+            .on_edit(|s: &mut App| &mut s.look_path))
+        .child(btn_labeled("Load", "Load that picture", "look-load", t, 72.0, bh, move |s: &mut App| {
+            let path = s.look_path.text.trim().to_string();
+            if path.is_empty() {
+                s.set_status(empty_hint.into());
+                return;
+            }
+            actions::load_look_file(s, &path);
+        })));
+    let hint = if browser {
+        "Copy style reads the photo and sets the camera's brightness, contrast, saturation and sharpness to match — plus white balance gains with Colour ON. The browser applies the photo's own values once (no live measurement); the desktop app refines over eight measured steps. Nothing here pans, tilts or zooms."
+    } else {
+        "Copy style reads the photo and sets the camera's brightness, contrast, saturation and sharpness to match — plus white balance gains with Colour ON. It refines over eight measured steps in about six seconds; with the preview off it applies the photo's own values once. Nothing here pans, tilts or zooms."
+    };
+    card.child(hint_card(t, hint))
 }
 
 fn pic_slider(t: rune::tok::Theme, touch: bool, key: &'static str, label: &str, v: i32) -> El {
@@ -1305,8 +1316,8 @@ fn help_page(s: &App, t: rune::tok::Theme, _dark: bool, touch: bool) -> El {
             "If the image is dark/washed: Image page → Exposure Full Auto first, then tune Picture Edit → Apply to Camera. White balance Auto indoors; R/B Gain only in Manual WB. Backlight ON for backlit pulpit, WDR 1-3 for windows."))
         .child(help_card(t, "6. AI auto tracking",
             "On AI-tracking models (FMK/K600/K630 Gen 3 and similar) the Control page has a Tracking ON/OFF card. It sends 81 0A 01 32 00 00 02 00 FF for real-time tracking, …02 01 FF for area tracking and …03 00 FF to stop. While tracking is on the camera ignores pan/tilt, which is normal: press F4 on the IR remote (or click the person's box in the camera web page) to switch target. Area mode needs at least two areas configured in the web page. Older non-AI models reject the command — Cameras → Test shows the camera's answer."))
-        .child(help_card(t, "7. Match a picture",
-            "Picture Edit → Match a picture loads a reference photo and tunes the camera's image settings to match it: the app measures brightness, contrast, saturation, detail and warmth, then sends VISCA A1 (Brightness), A2 (Contrast), 49 (Saturation) and 42 (Sharpness). Colour matching optionally trims R/B Gain (43/44) in Manual WB. Match now = one pass; Auto match = repeat every ~2.5 s. This never moves the camera — it is separate from AI tracking."))
+        .child(help_card(t, "7. Copy a picture's style",
+            "Picture Edit → Copy a picture's style loads a reference photo and makes the camera's picture look like it: the app measures brightness, contrast, saturation, detail and warmth, then sends VISCA A1 (Brightness), A2 (Contrast), 49 (Saturation) and 42 (Sharpness). Copy style applies the photo's values at once, then refines over eight measured steps (~6 s); with the preview paused it applies them once. Auto match repeats every ~2.5 s. Colour optionally trims R/B Gain (43/44) in Manual WB. Pictures come from the looks folder (desktop), the relay's looks folder (browser) or the photo picker (Android). It never moves the camera — it is separate from AI tracking."))
         .child(help_card(t, "8. Cross-camera AI follow",
             "Only Gen-3 AI models auto-track on their own. Turn Tracking ON for the leader and OFF for the follower. Point both cameras at the same landmark, press Calibrate, then Start. The follower repeats the leader's pan/tilt aim. Works while both cameras see the subject; it is an aim mapping, not shared subject coordinates — the cameras expose no subject data or tracking-status query over VISCA."))
         .child(help_card(t, "Manual",

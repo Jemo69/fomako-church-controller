@@ -252,6 +252,10 @@ pub struct App {
     pub look_auto: bool,
     /// Remaining steps of a “Copy style” pass (0 = not running).
     pub look_steps_left: u8,
+    /// Preview frame number `look_live` was measured from.
+    pub look_seq: u64,
+    /// Last frame a refine step already used, so a step never runs twice on one frame.
+    pub look_step_seq: u64,
     /// Also match colour with R/B gain (switches WB to Manual).
     pub look_color: bool,
     pub look_next_at: f64,
@@ -455,6 +459,8 @@ impl App {
             look_waker: None,
             look_auto: false,
             look_steps_left: 0,
+            look_seq: 0,
+            look_step_seq: 0,
             look_color: false,
             look_next_at: 0.0,
             scan_prefix: TextEdit::new(crate::discover::detect_prefix()),
@@ -521,8 +527,8 @@ impl App {
         {
             s.look_files = crate::look::all_pictures();
         }
-        #[cfg(target_arch = "wasm32")]
-        crate::actions::refresh_look_files(&mut s);
+        // The wasm build lists the relay's looks/ folder from `setup`, once the
+        // waker exists (see src/lib.rs).
         if s.follow_ready {
             s.follow_status = format!(
                 "Ready — saved offset pan {:+}, tilt {:+} steps. Start when ready.",
@@ -552,6 +558,11 @@ impl App {
         {
             self.read_pending = true;
         }
+        // The live look belonged to the previous camera's frames; the reference
+        // picture stays, so Copy style can carry a look across cameras.
+        self.look_live = None;
+        self.look_step_seq = self.look_seq;
+        self.look_steps_left = 0;
         self.track_on = false;
         self.track_status = if self.follow_on && self.selected == self.follow_follower {
             "Off — driven by cross-camera follow".to_string()

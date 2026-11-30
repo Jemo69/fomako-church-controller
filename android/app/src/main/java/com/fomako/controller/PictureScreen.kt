@@ -1,7 +1,10 @@
 package com.fomako.controller
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -28,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +46,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private fun adjustColor(r: Float, g: Float, b: Float, bright: Int, contrast: Int, sat: Int): Color {
@@ -212,34 +219,70 @@ private fun downscaleLook(bitmap: Bitmap): Bitmap {
     return Bitmap.createScaledBitmap(bitmap, w, h, true)
 }
 
+private const val LOOK_START = "Pick a photo: the app reads its brightness, contrast, colour and sharpness and copies them onto the camera."
+
+/**
+ * The Copy-style card's picture, kept outside the composable: PictureScreen
+ * leaves composition on every tab switch, and a volunteer who checks white
+ * balance on the Image tab must not lose the photo they just loaded.
+ */
+private object LookCardState {
+    var bitmap by mutableStateOf<Bitmap?>(null)
+    var stats by mutableStateOf<LookStats?>(null)
+    var label by mutableStateOf("")
+    var colour by mutableStateOf(false)
+    var status by mutableStateOf(LOOK_START)
+
+    fun clear() {
+        bitmap = null
+        stats = null
+        label = ""
+        status = "Cleared — the camera keeps its current picture settings."
+    }
+}
+
+/** The photo picker's own display name; content URIs have no useful file name. */
+private fun lookDisplayName(context: Context, uri: Uri): String {
+    var name = ""
+    runCatching {
+        context.contentResolver
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor -> if (cursor.moveToFirst()) name = cursor.getString(0).orEmpty() }
+    }
+    return name.ifEmpty { uri.lastPathSegment?.substringAfterLast('/') ?: "picture" }
+}
+
 @Composable
 private fun CopyStyleCard(state: ControllerState) {
     val context = LocalContext.current
-    var thumb by remember { mutableStateOf<Bitmap?>(null) }
-    var stats by remember { mutableStateOf<LookStats?>(null) }
-    var label by remember { mutableStateOf("") }
-    var colour by remember { mutableStateOf(false) }
-    var status by remember {
-        mutableStateOf("Pick a photo: the app reads its brightness, contrast, colour and sharpness and copies them onto the camera.")
-    }
+    val scope = rememberCoroutineScope()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val loaded = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
-        if (loaded == null) {
-            status = "Could not read that picture. Try another one."
-            return@rememberLauncherForActivityResult
+        val label = lookDisplayName(context, uri)
+        LookCardState.status = "Reading $label …"
+        // Decode + measure off the UI thread: a 12 MP snapshot must not stall the page.
+        scope.launch {
+            val measured = withContext(Dispatchers.IO) {
+                runCatching {
+                    val loaded = context.contentResolver.openInputStream(uri)
+                        ?.use { BitmapFactory.decodeStream(it) }
+                        ?: return@runCatching null
+                    val small = downscaleLook(loaded)
+                    val pixels = IntArray(small.width * small.height)
+                    small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
+                    small to analyzeLook(pixels, small.width, small.height)
+                }.getOrNull()
+            }
+            if (measured == null) {
+                LookCardState.status = "Could not read that picture. Try another one."
+                return@launch
+            }
+            LookCardState.bitmap = measured.first
+            LookCardState.stats = measured.second
+            LookCardState.label = label
+            LookCardState.status = "Reference — ${describeLook(measured.second)}"
         }
-        val small = downscaleLook(loaded)
-        val pixels = IntArray(small.width * small.height)
-        small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
-        val measured = analyzeLook(pixels, small.width, small.height)
-        thumb = small
-        stats = measured
-        label = uri.lastPathSegment?.substringAfterLast('/') ?: "picture"
-        status = "Reference — ${describeLook(measured)}"
     }
 
     Card(
@@ -256,7 +299,7 @@ private fun CopyStyleCard(state: ControllerState) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val picture = thumb
+                val picture = LookCardState.bitmap
                 if (picture != null) {
                     Image(
                         bitmap = picture.asImageBitmap(),
@@ -266,11 +309,11 @@ private fun CopyStyleCard(state: ControllerState) {
                             .width(120.dp)
                             .height(72.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .semantics { contentDescription = "Reference picture $label" }
+                            .semantics { contentDescription = "Reference picture ${LookCardState.label}" }
                     )
                 }
                 Text(
-                    text = status,
+                    text = LookCardState.status,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
@@ -280,38 +323,37 @@ private fun CopyStyleCard(state: ControllerState) {
                 OutlinedButton(
                     onClick = { picker.launch("image/*") },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
-                ) { Text(if (stats == null) "Choose picture" else "Another picture") }
+                ) { Text(if (LookCardState.stats == null) "Choose picture" else "Another picture") }
                 Button(
                     onClick = {
-                        val measured = stats ?: return@Button
+                        val measured = LookCardState.stats ?: return@Button
                         val values = estimateLook(measured)
-                        val gains = if (colour) estimateLookGains(measured) else null
+                        val gains = if (LookCardState.colour) estimateLookGains(measured) else null
                         state.applyLook(values, gains)
+                        LookCardState.status =
+                            "Sent to the camera — Bright ${values.brightness}, Contrast ${values.contrast}, " +
+                                "Sat ${values.saturation}, Sharp ${values.sharpness}" +
+                                if (gains != null) " + colour R${gains.first} B${gains.second} (WB Manual)" else ""
                     },
-                    enabled = stats != null,
+                    enabled = LookCardState.stats != null,
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) { Text("Copy style") }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { colour = !colour },
+                    onClick = { LookCardState.colour = !LookCardState.colour },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) {
-                    Text(if (colour) "Colour: ON" else "Colour: OFF")
+                    Text(if (LookCardState.colour) "Colour: ON" else "Colour: OFF")
                 }
                 OutlinedButton(
-                    onClick = {
-                        thumb = null
-                        stats = null
-                        label = ""
-                        status = "Cleared — the camera keeps its current picture settings."
-                    },
+                    onClick = { LookCardState.clear() },
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp)
                 ) { Text("Clear") }
             }
             Text(
                 text = "Sets Brightness, Contrast, Saturation and Sharpness on the camera" +
-                    (if (colour) ", plus WB Manual with R/B gain" else "") +
+                    (if (LookCardState.colour) ", plus WB Manual with R/B gain" else "") +
                     ". Nothing pans, tilts or zooms. Colour matching leaves WB on Manual — set it back on the Image page when you are done.",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

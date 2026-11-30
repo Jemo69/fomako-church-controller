@@ -341,7 +341,7 @@ pub fn scan_subnet(
 // The LAN relay (`scripts/visca-relay.py`) forwards VISCA and scans on
 // behalf of browsers, which cannot open raw TCP/UDP sockets.
 
-fn relay_base(relay_url: &str) -> String {
+pub fn relay_base(relay_url: &str) -> String {
     relay_url.trim().trim_end_matches('/').to_string()
 }
 
