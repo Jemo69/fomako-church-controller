@@ -930,6 +930,8 @@ pub fn match_look(app: &mut App) -> bool {
 /// camera's own exposure has time to settle before the next measurement.
 const LOOK_MATCH_STEPS: u8 = 8;
 const LOOK_STEP_SECS: f64 = 0.8;
+/// How long a pass waits for a new frame before giving up and saying so.
+const LOOK_STALL_SECS: f64 = 10.0;
 
 /// Camera picture values the matcher drives, so it can tell what changed.
 fn look_settings(app: &App) -> crate::look::Settings {
@@ -1018,6 +1020,8 @@ pub fn start_look_match(app: &mut App) {
         app.look_status = format!("Applied the reference's own values ({})", what);
         let next = if cfg!(target_arch = "wasm32") {
             "the browser applies it once — it has no live frame to measure"
+        } else if app.preview_on {
+            "waiting for the first preview frame — press Copy style again to refine"
         } else {
             "start the preview, then press Copy style again to refine"
         };
@@ -1279,6 +1283,12 @@ pub fn poll_look(app: &mut App, clock: f64) -> bool {
     // A step compares against a frame newer than the last settings write, so a
     // frozen or slow stream can never burn the budget on stale measurements.
     if app.look_seq <= app.look_step_seq {
+        if clock > app.look_next_at + LOOK_STALL_SECS {
+            app.look_steps_left = 0;
+            app.look_status = "Copy style stopped — the preview stopped sending frames".to_string();
+            app.set_status("Copy style: the preview stopped sending frames, so the pass ended".into());
+            changed = true;
+        }
         return changed;
     }
     match_look(app);
@@ -1577,17 +1587,42 @@ mod tests {
         app.look_live = app.look_target;
         app.look_seq = 5;
         super::start_look_match(&mut app);
+        let after_estimate = (app.brightness, app.contrast, app.saturation, app.aperture);
         // Same frame forever: the budget must not be spent on one measurement.
         let mut clock = 10.0;
-        for _ in 0..20 {
+        for _ in 0..6 {
             super::poll_look(&mut app, clock);
             clock += 1.0;
         }
         assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
-        // Pausing the preview stops the loop outright (it only reports why).
-        app.look_seq = 6;
+        assert_eq!(
+            (app.brightness, app.contrast, app.saturation, app.aperture),
+            after_estimate,
+            "a frozen stream changes nothing"
+        );
+        // …and after ~10 s without a frame the pass gives up and says so.
+        for _ in 0..15 {
+            super::poll_look(&mut app, clock);
+            clock += 1.0;
+        }
+        assert_eq!(app.look_steps_left, 0);
+        assert!(
+            app.look_status.contains("stopped sending frames"),
+            "{}",
+            app.look_status
+        );
+    }
+
+    #[test]
+    fn copy_style_stops_when_the_preview_is_paused() {
+        let mut app = app_with_reference();
+        app.look_live = app.look_target;
+        app.look_seq = 1;
+        super::start_look_match(&mut app);
         app.preview_on = false;
-        super::poll_look(&mut app, clock);
+        app.look_seq = 2;
+        super::poll_look(&mut app, 20.0); // arms the settle delay
+        super::poll_look(&mut app, 21.0); // now reports the wait
         assert_eq!(app.look_steps_left, super::LOOK_MATCH_STEPS);
         assert!(app.look_status.contains("waiting for the preview"), "{}", app.look_status);
     }

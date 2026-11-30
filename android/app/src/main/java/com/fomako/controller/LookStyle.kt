@@ -131,29 +131,28 @@ internal fun lookSliderValues(settings: LookSettings): PictureEditValues = Pictu
  * (that switches white balance to Manual, as on the desktop).
  */
 internal fun ControllerState.applyLook(settings: LookSettings, gains: Pair<Int, Int>?) {
+    // Reuse the manual Apply path for the picture values, then send only the
+    // colour changes this feature is responsible for.
     val sliders = lookSliderValues(settings)
     picBright = sliders.brightness
     picContrast = sliders.contrast
     picSat = sliders.saturation
     picSharp = sliders.sharpness
-    brightness = settings.brightness
-    contrast = settings.contrast
-    saturation = settings.saturation
-    aperture = settings.sharpness
-    sendVisca("Copy style brightness ${settings.brightness}", "brightness", settings.brightness)
-    sendVisca("Copy style contrast ${settings.contrast}", "contrast", settings.contrast)
-    sendVisca("Copy style saturation ${settings.saturation}", "saturation", settings.saturation)
-    sendVisca("Copy style sharpness ${settings.sharpness}", "aperture", settings.sharpness)
+    applyPictureEdit()
     if (gains != null) {
+        val (r, b) = gains
         if (wbMode != 5) {
             wbMode = 5
             sendVisca("Copy style WB Manual", "wb_mode", 5)
         }
-        val (r, b) = gains
-        rGain = r
-        bGain = b
-        sendVisca("Copy style R gain $r", "rgain", r)
-        sendVisca("Copy style B gain $b", "bgain", b)
+        if (r != rGain) {
+            rGain = r
+            sendVisca("Copy style R gain $r", "rgain", r)
+        }
+        if (b != bGain) {
+            bGain = b
+            sendVisca("Copy style B gain $b", "bgain", b)
+        }
     }
     setStatusMsg(
         "Copy style: Bright ${settings.brightness} / Contrast ${settings.contrast} / " +

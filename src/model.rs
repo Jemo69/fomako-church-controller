@@ -527,8 +527,6 @@ impl App {
         {
             s.look_files = crate::look::all_pictures();
         }
-        // The wasm build lists the relay's looks/ folder from `setup`, once the
-        // waker exists (see src/lib.rs).
         if s.follow_ready {
             s.follow_status = format!(
                 "Ready — saved offset pan {:+}, tilt {:+} steps. Start when ready.",
@@ -565,6 +563,9 @@ impl App {
         if self.look_steps_left > 0 {
             self.look_steps_left = 0;
             self.look_status = "Copy style stopped — press Copy style again".to_string();
+        } else if let Some(stats) = self.look_target {
+            // The new camera's picture was never matched, so drop the old result.
+            self.look_status = format!("Reference — {}", crate::look::describe(&stats));
         }
         self.track_on = false;
         self.track_status = if self.follow_on && self.selected == self.follow_follower {
