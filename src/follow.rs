@@ -54,95 +54,14 @@ pub struct FollowSaved {
     pub tilt_offset: i32,
 }
 
-fn paths() -> Vec<std::path::PathBuf> {
-    let cwd = std::path::PathBuf::from("fomako-follow.json");
-    let cwd_abs = std::env::current_dir()
-        .ok()
-        .and_then(|d| d.canonicalize().ok())
-        .map(|d| d.join("fomako-follow.json"));
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fomako-follow.json")));
-    match exe {
-        Some(exe) if cwd_abs.as_ref() != Some(&exe) => vec![cwd, exe],
-        _ => vec![cwd],
-    }
-}
-
-fn load_from(path: &std::path::Path) -> Option<FollowSaved> {
-    let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-fn load_newest(paths: Vec<std::path::PathBuf>) -> Option<FollowSaved> {
-    // Prefer the newest copy, so a stale working-directory file cannot
-    // shadow an offset written beside the app.
-    paths
-        .into_iter()
-        .filter_map(|path| {
-            let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
-            load_from(&path).map(|saved| (modified, saved))
-        })
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, saved)| saved)
-}
-
 pub fn load_saved() -> Option<FollowSaved> {
-    load_newest(paths())
+    // One config directory; an old portable copy is migrated on first run.
+    crate::store::load_json::<FollowSaved>(crate::store::FOLLOW_FILE).value
 }
 
-fn write_one(path: &std::path::Path, text: &str) -> Result<(), String> {
-    use std::io::Write;
-    let tmp = path.with_extension("json.tmp");
-    let written = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {error}", tmp.display()));
-    }
-    if std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: could not replace", path.display()));
-    }
-    #[cfg(unix)]
-    if let Some(parent) = path.parent() {
-        if let Ok(dir) = std::fs::File::open(parent) {
-            let _ = dir.sync_all();
-        }
-    }
-    Ok(())
-}
-
-/// Write every portable copy. A read-only location does not discard a writable one.
-pub fn save(saved: &FollowSaved) -> Result<(), String> {
-    save_to(&paths(), saved)
-}
-
-fn save_to(paths: &[std::path::PathBuf], saved: &FollowSaved) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(saved).map_err(|e| e.to_string())?;
-    let mut first_error = None;
-    let mut wrote = false;
-    for path in paths {
-        match write_one(path, &text) {
-            Ok(()) => wrote = true,
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                }
-            }
-        }
-    }
-    if wrote {
-        match first_error {
-            Some(error) => Err(format!("saved one copy but not all: {}", error)),
-            None => Ok(()),
-        }
-    } else {
-        Err(first_error.unwrap_or_else(|| "no writable config location".to_string()))
-    }
+/// Persist the calibrated offset; an unwritable config dir is reported.
+pub fn save(saved: &FollowSaved) -> Result<std::path::PathBuf, String> {
+    crate::store::save_json(crate::store::FOLLOW_FILE, saved)
 }
 
 /// Persist the calibrated pair; rejects the same camera twice.
@@ -165,6 +84,7 @@ pub fn save_pair(
         pan_offset,
         tilt_offset,
     })
+    .map(|_| ())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -474,72 +394,48 @@ mod tests {
     }
 
     #[test]
-    fn newest_copy_wins() {
-        let dir = std::env::temp_dir().join(format!(
-            "fomako-follow-newest-{}",
-            std::process::id()
-        ));
+    fn saved_offsets_round_trip_in_the_config_dir() {
+        let dir = std::env::temp_dir().join(format!("fomako-follow-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("old.json");
-        let new = dir.join("new.json");
-        let saved = |pan| FollowSaved {
-            leader_ip: "a".into(),
-            follower_ip: "b".into(),
-            pan_offset: pan,
-            tilt_offset: 0,
-        };
-        std::fs::write(&old, serde_json::to_string(&saved(1)).unwrap()).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(&new, serde_json::to_string(&saved(2)).unwrap()).unwrap();
-        assert_eq!(load_newest(vec![old.clone(), new.clone()]).unwrap().pan_offset, 2);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn partial_save_reports_an_error_but_keeps_the_writable_copy() {
-        let dir = std::env::temp_dir().join(format!(
-            "fomako-follow-partial-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let good = dir.join("good.json");
-        let blocker = dir.join("blocker");
-        std::fs::write(&blocker, b"not a directory").unwrap();
-        let bad = blocker.join("bad.json");
-        let saved = FollowSaved {
-            leader_ip: "a".into(),
-            follower_ip: "b".into(),
-            pan_offset: 7,
-            tilt_offset: 8,
-        };
-        let result = save_to(&[good.clone(), bad], &saved);
-        assert!(result.is_err(), "partial write must be reported");
-        assert_eq!(load_from(&good).unwrap().pan_offset, 7);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn saved_offsets_round_trip_atomically() {
-        let dir = std::env::temp_dir().join(format!(
-            "fomako-follow-test-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let nested = dir.join("nested");
-        std::fs::create_dir_all(&nested).unwrap();
-        let path = nested.join("fomako-follow.json");
         let saved = FollowSaved {
             leader_ip: "192.168.5.163".into(),
             follower_ip: "192.168.5.164".into(),
             pan_offset: -32,
             tilt_offset: 100,
         };
-        let text = serde_json::to_string_pretty(&saved).unwrap();
-        write_one(&path, &text).unwrap();
-        let loaded = load_from(&path).unwrap();
+        let (written, loaded) = crate::store::with_config_dir(&dir, || {
+            let written = save(&saved).unwrap();
+            (written, load_saved())
+        });
+        assert!(written.starts_with(&dir), "{}", written.display());
+        let loaded = loaded.expect("saved offset must load back");
         assert_eq!(loaded.pan_offset, -32);
         assert_eq!(loaded.tilt_offset, 100);
-        assert!(write_one(&nested, &text).is_err(), "directory is not a file target");
+        // Atomic write leaves the live file, never its temporary.
+        assert!(written.is_file());
+        assert!(!dir.join("fomako-follow.json.tmp").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn follow_save_failure_is_reported() {
+        let dir = std::env::temp_dir().join(format!("fomako-follow-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The config path's parent is a file, so the write cannot happen.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let saved = FollowSaved {
+            leader_ip: "a".into(),
+            follower_ip: "b".into(),
+            pan_offset: 7,
+            tilt_offset: 8,
+        };
+        let error = crate::store::with_config_dir(&blocker, || save(&saved))
+            .expect_err("an unwritable config dir must be reported");
+        assert!(error.contains("cannot create"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

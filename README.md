@@ -14,11 +14,11 @@ Manual: [FoMaKo NDI/SDI/HDMI PTZ User Manual V3.0 (PDF)](https://fomako.net/uplo
 - **Image page**: every FoMaKo setting from manual §5.2 — Exposure (Full Auto/Manual/Shutter/Iris/Bright), Shutter, Iris, Gain limit, Bright, ExpComp, Backlight, WDR, NR 2D/3D, Flicker, Gamma, Low-light, Aperture/Sharpness, Brightness, Contrast, Saturation (60–200%), WB + R/B Gain, Flip H/V, B/W, etc. Each setting is one plain-language row — name, what it does, the valid range, a decimal value with − / +, and its own Apply button right beside the value; the VISCA code (4A, 4B, …) is in the small hint text for anyone who wants it. Switches name their next action ("Turn on", "Next: horizontal") instead of a generic Apply. Same layout on the Android app.
 - **Picture Edit**: photo-style Brightness / Contrast / Saturation / Sharpness sliders (-100…+100) with **live simulated preview** (color bars + gray ramp). **Apply to Camera** sends VISCA A1/A2/49/42. This is the “make the picture look like I want” feature.
 - **Match a picture (image look)**: load a reference photo and the **app** measures it (brightness, contrast, saturation, detail, warmth) and tunes the camera’s picture settings to match — Brightness, Contrast, Saturation and Sharpness, plus optional colour via R/B Gain. **Match now** does one pass; **Auto match** keeps nudging about every 2.5 s while the preview runs. This changes image settings only: the camera’s position never moves. Separate from the camera’s own AI tracking below.
-- **Cameras page**: **auto-find** (subnet scan: TCP 5678 + UDP 52381 + HTTP sniff + ONVIF discovery, one-tap Add), add/remove, Select, Test (sends Stop + shows ACK), protocol toggle (Sony VISCA UDP :52381 recommended, or IP-VISCA TCP :5678), **per-camera login** (RTSP/web use it; VISCA needs none), saved to `fomako-cameras.json` beside the app (copy to every booth PC). Shows RTSP/RTMP/Web UI URLs for VLC/OBS/vMix.
+- **Cameras page**: **auto-find** (subnet scan: TCP 5678 + UDP 52381 + HTTP sniff + ONVIF discovery, one-tap Add), add/remove, Select, Test (sends Stop + shows ACK), protocol toggle (Sony VISCA UDP :52381 recommended, or IP-VISCA TCP :5678), **per-camera login** (RTSP/web use it; VISCA needs none), saved to one config directory (see [Where your settings live](#where-your-settings-live)). Shows RTSP/RTMP/Web UI URLs for VLC/OBS/vMix.
 - **Cross-camera AI follow**: pick a leader and a follower, point both at one landmark, **Calibrate**, then **Start**. The leader's built-in AI tracking moves it; the follower repeats that pan/tilt aim over VISCA (absolute position + position inquiry). Both cameras then frame the same subject. The follower's own AI tracking must be off. This mirrors the leader's *aim* — FoMaKo cameras expose no subject coordinates or tracking status over VISCA, so a true shared-subject solve is not possible without a vision tracker. See [Cross-camera AI follow](#cross-camera-ai-follow).
 - **Android (Native APK — recommended for Android)**: standalone Jetpack Compose app (`android/`) powered by the Rust VISCA & LAN discovery engine via JNI (`src/android_jni.rs`). Connects **directly** over WiFi to FoMaKo cameras (Sony VISCA UDP `:52381`, IP-VISCA TCP `:5678`, ONVIF + subnet scan) and plays the **live RTSP preview at the camera's frame rate** (`/live/av1` via Android MediaPlayer), with an optional relay MJPEG stream when relay is on — **no PC or relay needed**. Build with `scripts/build-android.sh` → `dist/fomako-church-controller-android.apk`.
 - **Phones (iPhone / Android browser)**: open the web build in the phone browser (same WiFi). Because Android Chrome requires HTTPS for WebGPU on LAN IPs, pass `--https` to the LAN relay: `python3 scripts/visca-relay.py --port 8443 --https --serve-web dist/web`, then open the printed `https://<PC-LAN-IP>:8443/#relay=...&subnet=...&autostart=scan` URL (accept the self-signed cert prompt once; put the URL in a booth QR code). Rune has no native Android/iOS backend yet (`web → iOS → Android`), so the native Android app uses Jetpack Compose + Rust JNI while iOS uses the browser + relay path.
-- **Auto-updates**: at launch (and every 6 hours) the app asks GitHub for the newest release and puts **⬆ Update vX** in the title bar and an update card on the Help page. One click downloads this platform's binary, checks it against the release's `SHA256SUMS`, swaps it beside the running app and then asks before restarting — cameras and `fomako-cameras.json` are untouched, and the app never restarts while you're on air. `FOMAKO_NO_UPDATE_CHECK=1` turns the automatic check off; `FOMAKO_UPDATE_API=<url>` points it at a mirror.
+- **Auto-updates**: at launch (and every 6 hours) the app asks GitHub for the newest release and puts **⬆ Update vX** in the title bar and an update card on the Help page. One click downloads this platform's binary, checks it against the release's `SHA256SUMS`, swaps it beside the running app, then runs the new binary's `--version` and only reports it installed when that version matches the release (a mismatch puts the old build back). Restart is a separate click — your config directory is never touched, and the app never restarts while you're on air. `FOMAKO_NO_UPDATE_CHECK=1` turns the automatic check off; `FOMAKO_UPDATE_API=<url>` points it at a mirror.
 - **Help page**: 5-minute church setup (wire, lock IP/DHCP OFF, protocol, Sunday preset workflow, picture).
 
 ### Protocols (from manual p1-2)
@@ -55,7 +55,7 @@ This app therefore mirrors the leader's aim instead of sharing the subject:
 
 1. Turn tracking ON for the leader with the Control page card or the camera web page.
 2. Start turns the follower's own AI tracking **off**; leave it off, or the two controllers fight.
-3. Point both cameras at the same landmark and hold both still. Press **Calibrate** — the app samples both pan/tilt positions twice, rejects a reading if either camera moved, and stores the offset (`fomako-follow.json`, working directory first, then beside the app).
+3. Point both cameras at the same landmark and hold both still. Press **Calibrate** — the app samples both pan/tilt positions twice, rejects a reading if either camera moved, and stores the offset in the config directory (`fomako-follow.json`).
 4. Press **Start** on the Control page. The app polls the leader's `8x 09 06 12 FF` position about 8×/s while it answers (slower when it does not) and sends the follower `8x 01 06 02 …`.
 
 Use the **Pan/Tilt arrow** nudge buttons (100-count steps ≈ 0.5°) to fine-tune the framing without moving the leader. Works best with both cameras near each other, a distant subject, and similar zoom. Parallax grows with baseline and zoom, and the follower only sees what the leader sees — it does not re-acquire the subject after a cut or a complete occlusion.
@@ -82,10 +82,13 @@ Windows, macOS and Linux builds update themselves; the browser build updates whe
 
 The release job publishes `SHA256SUMS` beside the binaries; if a release ever ships without it, the updater refuses to install and points at the release page instead.
 
+**Post-install check** — after the swap the updater runs the new binary with `--version` (10 s limit). Only when it reports the offered release does the card say "installed and verified"; a different version, or a binary that will not answer, puts the previous build back and reports the mismatch. That catches a wrong asset, a broken build, and a stale staging leftover. The staged download is marked in flight, so a concurrent launch cannot delete a running download, and a stale marker is cleaned up on the next start. Your config directory is never read or written by the updater.
+
 ## Run
 
 ```sh
 cargo run
+cargo run -- --version      # prints this build's version, then exits
 # headless check (no window, same renderer):
 cargo run -- --snap shots/control.png --scene control
 cargo run -- --snap shots/image.png --scene image
@@ -129,11 +132,30 @@ Linux needs: `libxkbcommon-dev libwayland-dev` (+ `libxkbcommon-x11-0 mesa-vulka
 Windows cross from Linux: `cargo install cargo-zigbuild` + `zig` (already used here) + `rustup target add x86_64-pc-windows-gnu`. Old mingw path also works.
 Mac builds must run on a Mac (`rustup target add x86_64-apple-darwin aarch64-apple-darwin`), or via GitHub Actions (`macos-14`/`macos-15` runners).
 
-Config file `fomako-cameras.json` is created next to the binary on first run.
+### Where your settings live
+
+Cameras and the follow offset live in **one writable config directory**, not beside the binary, so unzipping a new build or starting from another working directory can no longer look like a fresh install:
+
+- Windows `%APPDATA%\fomako-church-controller`
+- macOS `~/Library/Application Support/fomako-church-controller`
+- Linux `$XDG_CONFIG_HOME/fomako-church-controller` (fallback `~/.config/fomako-church-controller`)
+- Android the app's own files directory
+
+`FOMAKO_CONFIG_DIR=/path/to/folder` overrides all of them, which is the USB-portable mode (and what the tests use).
+
+On first run the app copies an old `fomako-cameras.json` / `fomako-follow.json` from beside the exe or from the working directory into that folder and **keeps the old file**. Writes are atomic (`*.tmp`, fsync, rename) with one `.bak` of the last good copy; if the live file is corrupt the app loads the backup, then a legacy copy, and only then defaults — saying which in the startup log. A storage failure shows in the status line instead of disappearing.
+
+The startup line prints everything needed to check a booth PC:
+
+```
+fomako-church-controller v0.6.0 | exe: /path/app | config: /home/me/.config/fomako-church-controller
+```
+
+Nothing in an update touches that directory.
 
 ### Every platform, portable
 
-All five builds are portable: nothing is installed, no admin rights, no registry entries. Unzip to any folder — including a USB stick or external hard drive — and run it from there; `fomako-cameras.json` and the bundled ffmpeg travel with the folder, so the same drive works on any booth PC. Android is a plain sideloadable APK. If any platform behaves worse than the others on your machine (GPU rendering, preview, discovery), open an issue with the OS and GPU driver — parity across Linux / Windows / macOS / Android is the goal, and reports are what make it happen.
+All five builds are portable: nothing is installed, no admin rights, no registry entries. Unzip to any folder — including a USB stick or external hard drive — and run it from there. To keep cameras on the stick itself, set `FOMAKO_CONFIG_DIR=<stick>\fomako-church-controller`; otherwise the config stays in the per-user folder above and survives every update. Android is a plain sideloadable APK. If any platform behaves worse than the others on your machine (GPU rendering, preview, discovery), open an issue with the OS and GPU driver — parity across Linux / Windows / macOS / Android is the goal, and reports are what make it happen.
 
 ## Sunday workflow
 
@@ -145,7 +167,8 @@ All five builds are portable: nothing is installed, no admin rights, no registry
 
 - `src/main.rs` — Rune `AppSpec` + scenes
 - `src/view.rs` — all UI (control/image/picture/cameras/help)
-- `src/model.rs` — cameras, pages, image state, `fomako-cameras.json` persistence
+- `src/model.rs` — cameras, pages, image state
+- `src/store.rs` — the one config directory, legacy migration, atomic + backed-up JSON
 - `src/actions.rs` — one-line VISCA send + log
 - `src/visca.rs` — VISCA builders (§5.2) + Sony-UDP / TCP transport + tests
 - `src/discover.rs` — LAN auto-find (subnet scan + ONVIF) + relay client + tests

@@ -11,6 +11,8 @@ pub mod actions;
 pub mod android_jni;
 #[path = "discover.rs"]
 pub mod discover;
+#[path = "store.rs"]
+pub mod store;
 #[cfg(not(target_os = "android"))]
 #[path = "follow.rs"]
 pub mod follow;
