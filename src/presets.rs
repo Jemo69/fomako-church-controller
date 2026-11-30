@@ -149,7 +149,11 @@ pub fn save_to(path: &Path, presets: &[Preset]) -> Result<(), String> {
 pub fn applies_to(preset: &Preset, cam: &CameraConfig) -> bool {
     match &preset.camera {
         None => true,
-        Some(saved) => saved.ip == cam.ip || (!saved.name.is_empty() && saved.name == cam.name),
+        // IP is the identity. The name is only a fallback for an old file that
+        // has no IP, so renaming a camera never re-homes its presets and two
+        // cameras called "New Camera" never share them.
+        Some(saved) if saved.ip.is_empty() => !saved.name.is_empty() && saved.name == cam.name,
+        Some(saved) => saved.ip == cam.ip,
     }
 }
 

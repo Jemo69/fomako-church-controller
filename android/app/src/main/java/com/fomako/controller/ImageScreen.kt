@@ -329,11 +329,36 @@ fun ImageScreen(state: ControllerState) {
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    OutlinedButton(onClick = { state.movePreset(index, -1) }) { Text("↑") }
-                    OutlinedButton(onClick = { state.movePreset(index, 1) }) { Text("↓") }
-                    OutlinedButton(onClick = { state.renamePreset(index) }) { Text("Rename") }
-                    Button(onClick = { state.applyPreset(index) }) { Text("Apply") }
-                    OutlinedButton(onClick = { state.deletePreset(index) }) { Text("Delete") }
+                    OutlinedButton(
+                        onClick = { state.movePreset(index, -1) },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Move ${preset.name} up" },
+                    ) { Text("↑") }
+                    OutlinedButton(
+                        onClick = { state.movePreset(index, 1) },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Move ${preset.name} down" },
+                    ) { Text("↓") }
+                    OutlinedButton(
+                        onClick = { state.renamePreset(index) },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Rename ${preset.name}" },
+                    ) { Text("Rename") }
+                    Button(
+                        onClick = { state.applyPreset(index) },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Apply ${preset.name}" },
+                    ) { Text("Apply") }
+                    OutlinedButton(
+                        onClick = { state.deletePreset(index) },
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .semantics { contentDescription = "Delete ${preset.name}" },
+                    ) { Text("Delete") }
                 }
             }
         }

@@ -74,10 +74,7 @@ fun CamerasScreen(state: ControllerState) {
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
-                            onClick = {
-                                state.selected = idx
-                                state.setStatusMsg("Selected ${cam.name}")
-                            },
+                            onClick = { state.selectCamera(idx) },
                             modifier = Modifier
                                 .defaultMinSize(minHeight = 48.dp)
                                 .semantics { contentDescription = "Select ${cam.name}" }
@@ -95,7 +92,7 @@ fun CamerasScreen(state: ControllerState) {
                 OutlinedButton(onClick = {
                     val idx = state.selected.coerceIn(0, state.cameras.lastIndex)
                     state.cameras.removeAt(idx)
-                    state.selected = 0
+                    state.selectCamera(0)
                     state.saveCameras()
                     state.setStatusMsg("Camera removed")
                 }) { Text("Remove selected") }
@@ -207,7 +204,7 @@ fun CamerasScreen(state: ControllerState) {
                                     address = addr,
                                 )
                             )
-                            state.selected = state.cameras.lastIndex
+                            state.selectCamera(state.cameras.lastIndex)
                             state.saveCameras()
                             state.setStatusMsg("Added ${hit.ip}")
                         }
@@ -279,7 +276,7 @@ fun CamerasScreen(state: ControllerState) {
                                     password = passInput.trim().ifEmpty { "admin" },
                                 )
                             )
-                            state.selected = state.cameras.lastIndex
+                            state.selectCamera(state.cameras.lastIndex)
                             state.saveCameras()
                             state.setStatusMsg("Added ${state.current().name}")
                         }
@@ -302,7 +299,7 @@ fun CamerasScreen(state: ControllerState) {
                                     password = passInput.trim().ifEmpty { "admin" },
                                 )
                             )
-                            state.selected = state.cameras.lastIndex
+                            state.selectCamera(state.cameras.lastIndex)
                             state.saveCameras()
                             state.setStatusMsg("Added ${state.current().name}")
                         }

@@ -287,6 +287,7 @@ fn preview_pane(s: &App, t: rune::tok::Theme, touch: bool) -> El {
     let live = s.preview_image.as_ref().and_then(|img| img.size().map(|_| img));
     let has_picture = s.preview_ready;
     let bh = if touch { 42.0 } else { 28.0 };
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
     let mut box_el = el().key("preview-box").w_full().max_w(520.0).max_h(292.0).aspect_ratio(16.0 / 9.0).center().radius(8.0)
         .fill(t.card).border(1.0, t.card_border);
     #[cfg(not(target_arch = "wasm32"))]
@@ -677,6 +678,7 @@ fn image_read_row(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
 fn presets_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
     let bh = if touch { 44.0 } else { 30.0 };
     let rows = s.presets_for_selected();
+    let arrow_w = if touch { 48.0 } else { 38.0 };
     let mut card = col().key("presets").w_full().padding(12.0).radius(8.0).gap(8.0)
         .fill(t.card).border(1.0, t.card_border)
         .child(row().w_full().gap(8.0).center_y().flex_wrap()
@@ -716,9 +718,9 @@ fn presets_card(s: &App, t: rune::tok::Theme, dark: bool, touch: bool) -> El {
                 .child(col().key(format!("preset-{}-text", index)).grow(1.0).min_w(150.0).gap(2.0)
                     .child(text(format!("{}. {}", row_no + 1, name)).font(type_::BODY).color(t.text).wrap())
                     .child(text(scope).font(type_::LABEL).color(t.text_secondary)))
-                .child(btn_labeled("↑", &format!("Move {} up", name), &format!("preset-{}-up", index), t, 38.0, bh,
+                .child(btn_labeled("↑", &format!("Move {} up", name), &format!("preset-{}-up", index), t, arrow_w, bh,
                     move |s: &mut App| actions::move_preset(s, index, -1)))
-                .child(btn_labeled("↓", &format!("Move {} down", name), &format!("preset-{}-down", index), t, 38.0, bh,
+                .child(btn_labeled("↓", &format!("Move {} down", name), &format!("preset-{}-down", index), t, arrow_w, bh,
                     move |s: &mut App| actions::move_preset(s, index, 1)))
                 .child(btn_labeled("Rename", &format!("Rename {} to the name in the box", name), &format!("preset-{}-rename", index), t, 78.0, bh,
                     move |s: &mut App| actions::rename_preset(s, index)))
@@ -1030,19 +1032,7 @@ fn camera_list(s: &App, t: rune::tok::Theme, touch: bool) -> El {
                     s.set_status(format!("Selected {}", s.current().name.clone()));
                 }))
                 .child(btn_labeled("Test", &format!("Test {} and read its image settings", name), &format!("test-{}", i), t, 64.0, bh, move |s: &mut App| {
-                    if s.follow_on && i == s.follow_follower {
-                        s.set_status("Stop cross-camera follow before testing the follower.".into());
-                        return;
-                    }
-                    let cam = s.cameras.get(i).cloned().unwrap_or_default();
-                    let payload = crate::visca::pan_tilt_drive(cam.address, 8, 8, crate::visca::PtDir::Stop);
-                    if let Err(e) = crate::visca::send_blocking(&cam.ip, cam.protocol.port(), cam.protocol.to_protocol(), &payload) {
-                        s.set_status(format!("Test {} FAILED {}: {}", cam.name, cam.ip, e));
-                        return;
-                    }
-                    // Test = does it answer, and what picture is actually set there.
-                    let summary = crate::actions::read_camera_sync(s, i);
-                    s.set_status(summary);
+                    crate::actions::test_camera(s, i);
                 }))
         );
     }

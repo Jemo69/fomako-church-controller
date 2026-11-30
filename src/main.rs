@@ -4,6 +4,7 @@
 mod actions;
 mod discover;
 mod follow;
+mod image_settings;
 mod look;
 mod model;
 mod presets;

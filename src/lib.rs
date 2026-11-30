@@ -3,6 +3,8 @@
 //! - On `android`: native JNI bridge (`src/android_jni.rs`) exposing VISCA + LAN discovery to the Android APK.
 //! - On desktop: shared modules (`rlib`) for tests and helpers.
 
+#[path = "image_settings.rs"]
+pub mod image_settings;
 #[cfg(not(target_os = "android"))]
 #[path = "actions.rs"]
 pub mod actions;

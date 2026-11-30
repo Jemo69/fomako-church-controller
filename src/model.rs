@@ -9,6 +9,8 @@ use crate::discover::{FoundCamera, ScanEvent, ScanHandle};
 use crate::update::{UpdateEvent, UpdatePhase};
 use crate::visca::Protocol;
 
+pub use crate::image_settings::ImageSettings;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Control,
@@ -92,69 +94,6 @@ impl Default for CameraConfig {
             address: 1,
             username: default_user(),
             password: default_user(),
-        }
-    }
-}
-
-/// The complete image-settings set — everything the Image page writes and the
-/// §5.3 inquiries read back. Used for saved presets and for a camera read, so
-/// there is one shape for "the picture" instead of two parallel lists.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ImageSettings {
-    pub ae_mode: u8,
-    pub shutter: u8,
-    pub iris: u8,
-    pub gain_limit: u8,
-    pub bright_lvl: u8,
-    pub expcomp_on: bool,
-    pub expcomp_lvl: u8,
-    pub backlight: bool,
-    pub wdr: u8,
-    pub nr2d: u8,
-    pub nr3d: u8,
-    pub flicker: u8,
-    pub gamma: u8,
-    pub lowlight: bool,
-    pub aperture: u8,
-    pub brightness: u8,
-    pub contrast: u8,
-    pub saturation: u8,
-    pub wb_mode: u8,
-    pub awb_sens: u8,
-    pub r_gain: u8,
-    pub b_gain: u8,
-    pub flip: u8,
-    pub bw: bool,
-}
-
-impl Default for ImageSettings {
-    fn default() -> Self {
-        ImageSettings {
-            ae_mode: 0,
-            shutter: 10,
-            iris: 8,
-            gain_limit: 8,
-            bright_lvl: 8,
-            expcomp_on: false,
-            expcomp_lvl: 7,
-            backlight: false,
-            wdr: 0,
-            nr2d: 3,
-            nr3d: 5,
-            flicker: 0,
-            gamma: 2,
-            lowlight: false,
-            aperture: 8,
-            brightness: 7,
-            contrast: 7,
-            saturation: 4,
-            wb_mode: 0,
-            awb_sens: 1,
-            r_gain: 32,
-            b_gain: 32,
-            flip: 0,
-            bw: false,
         }
     }
 }
@@ -632,16 +571,17 @@ impl App {
         }
     }
 
-    /// Persist the saved image presets (atomic write + `.bak`).
+    /// Persist the saved image presets (atomic write + `.bak`). Leaves the
+    /// card's message to the caller so "Saved X" is not overwritten by a count.
     pub fn save_presets(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.preset_status =
+                "Presets stay in memory in the browser build — open the desktop app to save them.".to_string();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         match crate::presets::save(&self.presets) {
-            Ok(()) => {
-                self.preset_status = format!(
-                    "Saved {} preset{} to fomako-presets.json",
-                    self.presets.len(),
-                    if self.presets.len() == 1 { "" } else { "s" }
-                );
-            }
+            Ok(()) => {}
             Err(error) => {
                 self.preset_status = format!("Could not save presets: {}", error);
                 self.push_log(format!("Preset save failed: {}", error));

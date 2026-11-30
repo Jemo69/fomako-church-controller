@@ -123,6 +123,9 @@ class ControllerState(private val context: Context) {
     var bGain by mutableIntStateOf(32)
     var flip by mutableIntStateOf(0)
     var bw by mutableStateOf(false)
+    var expcompOn by mutableStateOf(false)
+    var expcompLvl by mutableIntStateOf(7)
+    var awbSens by mutableIntStateOf(1)
 
     // Reading the camera's own picture (§5.3 inquiries) and saved presets.
     var imageReadStatus by mutableStateOf("Settings on screen are the app defaults — not read yet.")
@@ -150,6 +153,7 @@ class ControllerState(private val context: Context) {
     init {
         loadCameras()
         loadPresets()
+        readImageSettings()
         scanPrefix = try {
             RustBridge.nativeDetectPrefix()
         } catch (_: Throwable) {
@@ -176,6 +180,13 @@ class ControllerState(private val context: Context) {
     fun current(): CameraConfig {
         if (cameras.isEmpty()) return CameraConfig("Pulpit", "192.168.5.163")
         return cameras[selected.coerceIn(0, cameras.lastIndex)]
+    }
+
+    /** Switch camera and read its picture, so the page is never the old camera's. */
+    fun selectCamera(index: Int) {
+        selected = index.coerceIn(0, (cameras.size - 1).coerceAtLeast(0))
+        setStatusMsg("Selected ${current().name}")
+        readImageSettings()
     }
 
     fun pushLog(msg: String) {
@@ -214,6 +225,11 @@ class ControllerState(private val context: Context) {
         4 -> "OnePushTrig"
         5 -> "Manual"
         6 -> "6500K"
+        7 -> "3500K"
+        8 -> "4500K"
+        9 -> "5500K"
+        10 -> "6000K"
+        11 -> "7000K"
         else -> "?"
     }
 
@@ -310,6 +326,7 @@ class ControllerState(private val context: Context) {
     fun testCamera(index: Int) {
         val cam = cameras.getOrNull(index) ?: return
         val pkt = RustBridge.nativeBuildVisca("pt_drive", cam.address, 8, 8, 9)
+        val base = imageValuesJson().toString()
         setStatusMsg("Testing ${cam.name} (${cam.ip})…")
         scope.launch(Dispatchers.IO) {
             val raw = RustBridge.nativeSendVisca(
@@ -318,14 +335,43 @@ class ControllerState(private val context: Context) {
                 cam.protocol == ProtoMode.Tcp,
                 pkt
             )
-            val reply = runCatching { JSONObject(raw) }.getOrNull()
-            withContext(Dispatchers.Main) {
-                if (reply != null && reply.optBoolean("ok", false)) {
-                    setStatusMsg("Test ${cam.name} OK: ${reply.optString("msg")} [${reply.optString("hex")}]")
-                } else {
-                    val err = reply?.optString("error") ?: "unknown error"
+            val ack = runCatching { JSONObject(raw) }.getOrNull()
+            if (ack == null || !ack.optBoolean("ok", false)) {
+                val err = ack?.optString("error") ?: "unknown error"
+                withContext(Dispatchers.Main) {
                     setStatusMsg("Test ${cam.name} FAILED (${cam.ip}): $err")
                 }
+                return@launch
+            }
+            // Test = does it answer, and what picture is actually set there.
+            val readRaw = runCatching {
+                RustBridge.nativeReadSettings(
+                    cam.ip,
+                    cam.protocol.defaultPort,
+                    cam.protocol == ProtoMode.Tcp,
+                    cam.address,
+                    base,
+                )
+            }.getOrNull()
+            val reply = runCatching { JSONObject(readRaw ?: "{}") }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (reply == null || !reply.optBoolean("ok", false)) {
+                    val err = reply?.optString("error").orEmpty().ifEmpty { "camera did not answer" }
+                    setStatusMsg("Test ${cam.name}: Stop OK, but reading settings failed — $err")
+                    return@withContext
+                }
+                val values = reply.optJSONObject("values")
+                if (values != null && index == selected) {
+                    applyImageValues(values)
+                    imageReadStatus = "Read ${reply.optInt("read", 0)} settings from ${cam.name}"
+                }
+                val refused = reply.optJSONArray("refused")
+                val names = buildList {
+                    if (refused != null) for (i in 0 until refused.length()) add(refused.optString(i))
+                }
+                var msg = "Test ${cam.name} OK: read ${reply.optInt("read", 0)} settings"
+                if (names.isNotEmpty()) msg += " — camera refused: ${names.joinToString(", ")}"
+                setStatusMsg(msg)
             }
         }
     }
@@ -467,9 +513,14 @@ class ControllerState(private val context: Context) {
 
     /** Read the camera's real picture into the page (§5.3). No UI-thread sockets. */
     fun readImageSettings() {
-        if (imageReadBusy) return
+        if (imageReadBusy) {
+            pendingImageRead = true
+            return
+        }
         val cam = current()
+        val base = imageValuesJson().toString()
         imageReadBusy = true
+        pendingImageRead = false
         imageReadStatus = "Reading settings from ${cam.name}…"
         scope.launch(Dispatchers.IO) {
             val raw = runCatching {
@@ -478,30 +529,43 @@ class ControllerState(private val context: Context) {
                     cam.protocol.defaultPort,
                     cam.protocol == ProtoMode.Tcp,
                     cam.address,
+                    base,
                 )
             }.getOrNull()
             val reply = runCatching { JSONObject(raw ?: "{}") }.getOrNull()
             withContext(Dispatchers.Main) {
                 imageReadBusy = false
+                // A read that finishes after a camera switch belongs to the old
+                // camera — discard it and read the new one instead.
+                if (cam.ip != current().ip) {
+                    readImageSettings()
+                    return@withContext
+                }
                 if (reply == null || !reply.optBoolean("ok", false)) {
                     val error = reply?.optString("error").orEmpty().ifEmpty { "camera did not answer" }
                     imageReadStatus = "Read ${cam.name} FAILED: $error"
                     setStatusMsg(imageReadStatus)
-                    return@withContext
+                } else {
+                    reply.optJSONObject("values")?.let { applyImageValues(it) }
+                    val read = reply.optInt("read", 0)
+                    val refused = reply.optJSONArray("refused")
+                    val names = buildList {
+                        if (refused != null) for (i in 0 until refused.length()) add(refused.optString(i))
+                    }
+                    var msg = "Read $read settings from ${cam.name}"
+                    if (names.isNotEmpty()) msg += " — camera refused: ${names.joinToString(", ")}"
+                    imageReadStatus = msg
+                    setStatusMsg(msg)
                 }
-                reply.optJSONObject("values")?.let { applyImageValues(it) }
-                val read = reply.optInt("read", 0)
-                val refused = reply.optJSONArray("refused")
-                val names = buildList {
-                    if (refused != null) for (i in 0 until refused.length()) add(refused.optString(i))
+                if (pendingImageRead) {
+                    pendingImageRead = false
+                    readImageSettings()
                 }
-                var msg = "Read $read settings from ${cam.name}"
-                if (names.isNotEmpty()) msg += " — camera refused: ${names.joinToString(", ")}"
-                imageReadStatus = msg
-                setStatusMsg(msg)
             }
         }
     }
+
+    private var pendingImageRead = false
 
     private fun aeIndexToByte(index: Int): Int = when (index) {
         1 -> 0x03
@@ -517,8 +581,8 @@ class ControllerState(private val context: Context) {
         put("iris", iris)
         put("gain_limit", gainLimit)
         put("bright_lvl", brightLvl)
-        put("expcomp_on", false)
-        put("expcomp_lvl", 7)
+        put("expcomp_on", expcompOn)
+        put("expcomp_lvl", expcompLvl)
         put("backlight", backlight)
         put("wdr", wdr)
         put("nr2d", nr2d)
@@ -531,7 +595,7 @@ class ControllerState(private val context: Context) {
         put("contrast", contrast)
         put("saturation", saturation)
         put("wb_mode", wbMode)
-        put("awb_sens", 1)
+        put("awb_sens", awbSens)
         put("r_gain", rGain)
         put("b_gain", bGain)
         put("flip", flip)
@@ -544,6 +608,8 @@ class ControllerState(private val context: Context) {
         iris = o.optInt("iris", iris).coerceIn(0, 20)
         gainLimit = o.optInt("gain_limit", gainLimit).coerceIn(0, 15)
         brightLvl = o.optInt("bright_lvl", brightLvl).coerceIn(0, 23)
+        expcompOn = o.optBoolean("expcomp_on", expcompOn)
+        expcompLvl = o.optInt("expcomp_lvl", expcompLvl).coerceIn(0, 24)
         backlight = o.optBoolean("backlight", backlight)
         wdr = o.optInt("wdr", wdr).coerceIn(0, 7)
         nr2d = o.optInt("nr2d", nr2d).coerceIn(0, 7)
@@ -556,6 +622,7 @@ class ControllerState(private val context: Context) {
         contrast = o.optInt("contrast", contrast).coerceIn(0, 14)
         saturation = o.optInt("saturation", saturation).coerceIn(0, 14)
         wbMode = o.optInt("wb_mode", wbMode).coerceIn(0, 11)
+        awbSens = o.optInt("awb_sens", awbSens).coerceIn(0, 2)
         rGain = o.optInt("r_gain", rGain).coerceIn(0, 255)
         bGain = o.optInt("b_gain", bGain).coerceIn(0, 255)
         flip = o.optInt("flip", flip).coerceIn(0, 3)
@@ -598,7 +665,11 @@ class ControllerState(private val context: Context) {
     /** Presets that show for the selected camera: "all cameras" plus this camera. */
     fun visiblePresetIndices(): List<Int> {
         val cam = current()
-        return presets.indices.filter { presets[it].cameraIp.isEmpty() || presets[it].cameraIp == cam.ip }
+        return presets.indices.filter {
+            val preset = presets[it]
+            // IP is the identity, same as the desktop `applies_to`.
+            preset.cameraIp.isEmpty() || preset.cameraIp == cam.ip
+        }
     }
 
     fun savePreset() {
@@ -650,12 +721,34 @@ class ControllerState(private val context: Context) {
     }
 
     fun movePreset(index: Int, delta: Int) {
-        val target = index + delta
-        if (index !in presets.indices || target !in presets.indices) return
+        val visible = visiblePresetIndices()
+        val position = visible.indexOf(index)
+        if (position < 0) return
+        val targetPosition = position + delta
+        if (targetPosition !in visible.indices) return
+        val target = visible[targetPosition]
         val moved = presets.removeAt(index)
         presets.add(target, moved)
         savePresets()
     }
+
+    private fun parsePresets(text: String): List<SavedPreset>? = runCatching {
+        val out = mutableListOf<SavedPreset>()
+        val arr = JSONArray(text)
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val cam = o.optJSONObject("camera")
+            out.add(
+                SavedPreset(
+                    name = o.optString("name", "Preset ${i + 1}"),
+                    cameraName = cam?.optString("name").orEmpty(),
+                    cameraIp = cam?.optString("ip").orEmpty(),
+                    settings = o.optJSONObject("settings") ?: JSONObject(),
+                )
+            )
+        }
+        out
+    }.getOrNull()
 
     private fun loadPresets() {
         presets.clear()
@@ -663,42 +756,10 @@ class ControllerState(private val context: Context) {
         val backup = runCatching {
             File(presetsFile.parentFile, "fomako-presets.json.bak").takeIf { it.isFile }?.readText()
         }.getOrNull()
-        val text = live ?: backup ?: return
-        runCatching {
-            val arr = JSONArray(text)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val cam = o.optJSONObject("camera")
-                presets.add(
-                    SavedPreset(
-                        name = o.optString("name", "Preset ${i + 1}"),
-                        cameraName = cam?.optString("name").orEmpty(),
-                        cameraIp = cam?.optString("ip").orEmpty(),
-                        settings = o.optJSONObject("settings") ?: JSONObject(),
-                    )
-                )
-            }
-        }.onFailure {
-            // A corrupt file falls back to the .bak copy, then to an empty list.
-            if (live != null && backup != null) {
-                presets.clear()
-                runCatching {
-                    val arr = JSONArray(backup)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val cam = o.optJSONObject("camera")
-                        presets.add(
-                            SavedPreset(
-                                name = o.optString("name", "Preset ${i + 1}"),
-                                cameraName = cam?.optString("name").orEmpty(),
-                                cameraIp = cam?.optString("ip").orEmpty(),
-                                settings = o.optJSONObject("settings") ?: JSONObject(),
-                            )
-                        )
-                    }
-                }
-            }
-        }
+        val loaded = live?.let { parsePresets(it) }
+            ?: backup?.let { parsePresets(it) }
+            ?: emptyList()
+        presets.addAll(loaded)
     }
 
     private fun savePresets() {
